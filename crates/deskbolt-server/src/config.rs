@@ -1,10 +1,9 @@
 use deskbolt_proto::partial_file::DEFAULT_PART_TTL_HOURS;
 use std::fmt::Write as _;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, BufRead, Write as _};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use deskbolt_proto::{
     DEFAULT_CLIPBOARD_MAX_BYTES, DEFAULT_PORT, GeneratedIdentity, MAX_CLIPBOARD_BYTES, SessionMode, StoredCredential, VideoQualityMode,
@@ -794,25 +793,6 @@ pub fn evaluate_ip_access(
         return Err("Connection denied: peer IP is not in server allowlist".into());
     }
     Ok(())
-}
-
-/// Appends a timestamped event record when `audit_log_path` is configured.
-pub fn log_audit_event(audit_log: Option<&Path>, peer: &str, event: &str, detail: &str) {
-    let Some(path) = audit_log else {
-        return;
-    };
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        let _ = fs::create_dir_all(parent);
-    }
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(file, "{ts}\t{peer}\t{event}\t{detail}");
-    }
 }
 
 fn unquote(v: &str) -> Result<String, String> {

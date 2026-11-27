@@ -1676,6 +1676,7 @@ dependencies = [
  "rustls",
  "schemars 0.8.22",
  "serde",
+ "serde_json",
  "serialport",
  "sysinfo",
  "tempfile",

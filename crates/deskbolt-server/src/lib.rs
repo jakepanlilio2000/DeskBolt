@@ -4,6 +4,7 @@ mod service;
 mod win32_util;
 
 pub mod agent;
+mod audit;
 pub mod config;
 mod display_modes;
 mod privacy;

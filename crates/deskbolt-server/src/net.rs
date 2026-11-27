@@ -21,8 +21,9 @@ use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, broadcast, mpsc, watch};
 use tracing::{info, warn};
 
+use crate::audit::log_audit_event;
 use crate::collaboration::{Roster, ViewerLease};
-use crate::config::{ServerConfig, ServerPolicy, evaluate_ip_access, log_audit_event};
+use crate::config::{ServerConfig, ServerPolicy, evaluate_ip_access};
 use crate::files::FileSessionHandler;
 use crate::ipc::{AgentHub, ViewerActivity};
 use crate::platform::{execute_power_action, prompt_connection_confirmation, show_desktop_popup, trigger_send_sas};
@@ -1410,7 +1411,7 @@ async fn dispatch_client_frame(
                         policy.audit_log_path.as_deref(),
                         peer_str,
                         "popup_message",
-                        &title,
+                        if urgent { "urgent" } else { "normal" },
                     );
                     let ack = if sas_enabled || !policy.os_prompts_enabled() {
                         let queued = hub.to_agent_tx.try_send(IpcMsg::ShowPopup {
