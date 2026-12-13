@@ -21,7 +21,7 @@ Self-hosted remote desktop, file transfer, and system administration for Windows
 - **Remote desktop.** Control a remote computer, view its screen, or open a file-only session. Choose one display, stitch **All Screens** into one canvas, or open separate desktop windows with **Pop Out Displays**. Synchronize the clipboard over the same encrypted connection. Record desktop sessions locally for replay and share control between connected operators. Supported devices accelerate motion video and fall back to bundled codecs when needed. Open **Quality HUD** in the session toolbar to see latency, render rate, codec, bandwidth, decode time, and recent frame drops.
 - **Terminal access.** Open an interactive host shell, connect to SSH and serial devices, reuse command snippets, and run a command on multiple saved hosts.
 - **Files and logs.** Browse and transfer files, resume interrupted copies, compare directories with exclusion rules, edit remote text files, and follow live logs. Transfers use SHA-256 verification.
-- **Network and system administration.** Discover nearby hosts, connect through your own relay or a saved jump host, forward TCP ports, and inspect remote processes and services.
+- **Network and system administration.** Discover nearby hosts, connect through your own relay or a saved jump host, forward TCP ports, and inspect remote processes and services. Use **Fleet Wall** to check a folder of saved desktops, or request a JSON snapshot with the command-line client.
 - **Session communications.** Exchange text messages, send desktop alerts, and talk with echo cancellation and noise suppression. Use **System Audio** in the session toolbar to hear host playback with its own volume and mute controls.
 - **Power and hardware control.** Restart or shut down an authorized host, send Wake-on-LAN, or use the BIOS console and network boot on compatible hardware.
 
@@ -35,6 +35,43 @@ System audio is off by default. Enable **Allow System Audio Forwarding** in the 
 Install the **Host** on the computer you want to reach and the **Viewer** on the device you will use to connect. Set a host password, then add the host's IP address or DNS name in the viewer. Allow inbound TCP port **4899** on the host firewall if you use the default port.
 
 The first connection shows the host certificate's SHA-256 fingerprint. Confirm it with the host administrator before accepting it. DeskBolt saves the approved fingerprint locally and alerts you if it changes.
+
+### Fleet Wall and command-line access
+
+Open an Address Book folder and choose **View > Fleet Wall**. Each desktop card shows its last reachability result and round-trip time when available. Connected desktop sessions supply a preview once a second. Visible Full Control sessions also request CPU, memory, and fixed-disk usage every five seconds. Dashes indicate unavailable or stale measurements. Select a card to return to Full Control or start the normal sign-in flow.
+
+Build the command-line client with `cargo build --release -p deskbolt-cli --locked`. For remote requests, first save and verify a direct connection in the Viewer. Use a unique saved name or UUID. The client opens the same address book read-only. Set `DESKBOLT_PHONEBOOK` to select a different database.
+
+Supply the password on standard input from a protected source. For a named password account, set `DESKBOLT_USER` and add the six-digit code on a second line when required. Close the input stream after the final line.
+
+```text
+deskbolt-cli inspect --json lab
+deskbolt-cli snapshot --json lab
+deskbolt-cli sync --mirror ./documents lab:/srv/documents
+```
+
+**Inspect** returns CPU model, architecture, core counts, uptime and current utilization. **Snapshot** includes processes, services and disks. Both require Full Control and system administration permission. **Sync** opens a file-only session and copies new and changed files into an existing remote directory. It overwrites changed files after verification and keeps remote-only files. It uses the default sync exclusions and can resume a matching partial copy.
+
+### Playbook reports and package checks
+
+Use `deskbolt-cli playbook plan.toml results.json --csv report.csv --html report.html` to check previously recorded outcomes. Choose new output filenames. The first host supplies the comparison text. A failed check skips the remaining steps for that host and returns a nonzero exit code after writing the reports.
+
+A plan uses an ordered `steps` array in JSON or TOML. Each entry needs a unique `id` and a `kind`. Use `RunCommand` with `expect_exit`, `UploadFile` with a hexadecimal `sha256`, or `ServiceAction` with `state`. The client evaluates results offline. For example, save this as `plan.toml` and the corresponding observation as `results.json`.
+
+```toml
+[[steps]]
+kind = "RunCommand"
+id = "health"
+expect_exit = 0
+```
+
+```json
+[{"host":"lab","results":[{"id":"health","exit_code":0,"output":"Ready"}]}]
+```
+
+Match each result to its step in order with the same `id` and an observed `exit_code`, `sha256`, or `state`. Text `output` is optional.
+
+Use `deskbolt-cli verify-update <binary> <manifest.json> <signature.hex> <public-key.hex>` for a local package check. Obtain the trusted key separately. The verifier checks the detached Ed25519 signature, byte count, and SHA-256 digest. Confirm the displayed version and target before installation. The command leaves installed services unchanged.
 
 ### Connection options
 
@@ -129,7 +166,10 @@ To share an Android device, open **DeskBolt Host**, enter a host password, and s
 | [`deskbolt-proto`](crates/deskbolt-proto) | Shared framing, authentication, and media codecs |
 | [`deskbolt-server`](crates/deskbolt-server) | Host services, screen capture, input, and session handlers |
 | [`deskbolt-viewer`](crates/deskbolt-viewer) | Viewer, address book, and administration tools |
+| [`deskbolt-cli`](crates/deskbolt-cli) | Saved-host snapshots, file sync, playbook reports and package verification |
 | [`deskbolt-relay`](crates/deskbolt-relay) | Operator-authenticated pairing and encrypted forwarding |
+
+The signed host manifest is a JSON object with `product` set to `deskbolt-server`, a semantic `version`, a `target` triple, a positive integer `size` in bytes and a hexadecimal `sha256`. The signed bytes are the ASCII prefix `DeskBolt host update v1`, one zero byte and the exact manifest file bytes. The signature and public key files contain 128 and 64 hexadecimal digits respectively.
 
 ### Wire Protocol
 
