@@ -433,6 +433,7 @@ impl eframe::App for DeskBoltViewerApp {
             }
         }
 
+        self.panes.begin_frame();
         self.poll_all_sessions(&ctx);
         for session in &mut self.sessions {
             crate::monitor_workspace::show_windows(&ctx, session, self.settings.remote_cursor_sync);
@@ -1478,7 +1479,7 @@ impl DeskBoltViewerApp {
                         })
                         .collect();
 
-                    self.panes.choose(ui,&tabs,self.active_tab_id);
+                    self.panes.choose(ui,&tabs,self.active_tab_id,&self.admin);
                     for (id, title, mode, connected) in tabs {
                         let active = self.active_tab_id == Some(id);
                         let label = format!(
@@ -2184,7 +2185,7 @@ impl DeskBoltViewerApp {
                                 render_panel(ui);
                             }
                             drop(render_panel);
-                            if !s.file_transfer.open
+                            if !s.file_transfer.open && !self.panes.files_docked(s.id)
                                 && let Some(prompt) = s.file_transfer.pending_overwrite.clone()
                             {
                                 render_overwrite_modal(ui.ctx(), s, &prompt);
@@ -2334,7 +2335,7 @@ impl DeskBoltViewerApp {
         let mut to_close = Vec::new();
         for s_idx in 0..self.sessions.len() {
             let s_id = self.sessions[s_idx].id;
-            if !self.sessions[s_idx].file_transfer.open {
+            if !self.sessions[s_idx].file_transfer.open || self.panes.files_docked(s_id) {
                 continue;
             }
 
@@ -2388,7 +2389,7 @@ impl DeskBoltViewerApp {
         self.render_file_transfer_inner(ui, s_idx);
     }
 
-    fn render_file_transfer_inner(&mut self, ui: &mut egui::Ui, s_idx: usize) {
+    pub(crate) fn render_file_transfer_inner(&mut self, ui: &mut egui::Ui, s_idx: usize) {
         let s_id = self.sessions[s_idx].id;
         if self.sessions[s_idx].mode == SessionMode::FileTransfer
             && !matches!(self.sessions[s_idx].phase, ConnectionPhase::Connected)

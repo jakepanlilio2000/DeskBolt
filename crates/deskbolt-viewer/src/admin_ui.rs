@@ -1127,121 +1127,12 @@ impl DeskBoltViewerApp {
             let tid = self.admin.direct_terminals[idx].id;
             let title = self.admin.direct_terminals[idx].title.clone();
             let mut open = true;
-            Window::new(format!("{title}##term_{tid}"))
-                .open(&mut open)
-                .default_size([840.0, 520.0])
-                .show(ctx, |ui| {
-                    let tab = &mut self.admin.direct_terminals[idx];
-                    if tab.need_auth {
-                        if tab.is_serial {
-                            ui.horizontal(|ui| {
-                                ui.label("Port:");
-                                ui.text_edit_singleline(&mut tab.serial_port);
-                                ui.label("Baud:");
-                                let mut b_str = tab.baud_rate.to_string();
-                                ui.add(egui::TextEdit::singleline(&mut b_str).desired_width(70.0));
-                                if let Ok(b) = b_str.trim().parse::<u32>() {
-                                    tab.baud_rate = b;
-                                }
-                                if ui.button("Open Serial").clicked() {
-                                    let c = ctx.clone();
-                                    let (tx, rx) = spawn_local_serial_terminal(
-                                        tab.serial_port.clone(),
-                                        tab.baud_rate,
-                                        8,
-                                        SerialParity::None,
-                                        1,
-                                        Arc::new(move || c.request_repaint()),
-                                    );
-                                    tab.cmd_tx = Some(tx);
-                                    tab.ev_rx = Some(rx);
-                                    tab.need_auth = false;
-                                }
-                            });
-                        } else {
-                            egui::Grid::new(("ssh_auth", tid)).num_columns(2).show(ui, |ui| {
-                                ui.label("Username:");
-                                ui.text_edit_singleline(&mut tab.username);
-                                ui.end_row();
-                                ui.label("Password:");
-                                ui.add(egui::TextEdit::singleline(&mut tab.password).password(true));
-                                ui.end_row();
-                                ui.label("Private Key Path:");
-                                ui.text_edit_singleline(&mut tab.key_path);
-                                ui.end_row();
-                                ui.label("Key Passphrase:");
-                                ui.add(egui::TextEdit::singleline(&mut tab.passphrase).password(true));
-                                ui.end_row();
-                            });
-                            if ui.button("Connect SSH2").clicked() {
-                                start_ssh_tab_connection(tab, &self.runtime, ctx, false);
-                            }
-                        }
-                        ui.label(&tab.status);
-                        return;
-                    }
-
-                    if let Some(fp) = tab.pending_tofu_fp.clone() {
-                        ui.strong("Verify SSH Host Key Fingerprint");
-                        ui.monospace(&fp);
-                        if ui.button("Trust & Save Host Key").clicked() {
-                            if let Some(hid) = tab.host_id {
-                                let _ = self.db.set_pinned_fingerprint(hid, Some(&fp));
-                            }
-                            tab.pinned_fp = Some(fp);
-                            tab.pending_tofu_fp = None;
-                            start_ssh_tab_connection(tab, &self.runtime, ctx, true);
-                        }
-                        return;
-                    }
-                    if let Some((exp, obs)) = tab.mismatch_fps.clone() {
-                        ui.colored_label(Color32::RED, "Warning: SSH Host Key Changed");
-                        ui.monospace(format!("Expected: {exp}\nObserved: {obs}"));
-                        if ui.button("Replace Key & Reconnect").clicked() {
-                            if let Some(hid) = tab.host_id {
-                                let _ = self.db.set_pinned_fingerprint(hid, Some(&obs));
-                            }
-                            tab.pinned_fp = Some(obs);
-                            tab.mismatch_fps = None;
-                            start_ssh_tab_connection(tab, &self.runtime, ctx, true);
-                        }
-                        return;
-                    }
-
-                    let cmd_tx_opt = tab.cmd_tx.clone();
-                    let status = tab.status.clone();
-                    let mut emu_ptr = std::mem::replace(&mut tab.emu, TerminalEmulator::new(1, 1));
-                    let mut send_bytes = Vec::new();
-                    let mut resize_to = None;
-                    let saved = render_terminal_surface(
-                        ui,
-                        tid,
-                        &status,
-                        &mut emu_ptr,
-                        &mut self.admin.snippets_open,
-                        &self.admin.snippets,
-                        &mut self.admin.snippet_name,
-                        &mut self.admin.snippet_cmd,
-                        &mut self.admin.snippet_cat,
-                        &self.db,
-                        &mut send_bytes,
-                        &mut resize_to,
-                    );
-                    self.admin.direct_terminals[idx].emu = emu_ptr;
-                    if saved {
-                        self.reload_snippets();
-                    }
-                    if !send_bytes.is_empty()
-                        && let Some(tx) = &cmd_tx_opt
-                    {
-                        let _ = tx.try_send(DirectTerminalCmd::Write(send_bytes));
-                    }
-                    if let Some((c, r)) = resize_to
-                        && let Some(tx) = &cmd_tx_opt
-                    {
-                        let _ = tx.try_send(DirectTerminalCmd::Resize { cols: c, rows: r });
-                    }
-                });
+            if !self.panes.term_docked(tid) {
+                Window::new(format!("{title}##term_{tid}"))
+                    .open(&mut open)
+                    .default_size([840.0, 520.0])
+                    .show(ctx, |ui| self.render_term_pane(ui,idx));
+            }
             if !open {
                 if let Some(tx) = &self.admin.direct_terminals[idx].cmd_tx {
                     let _ = tx.try_send(DirectTerminalCmd::Close);
@@ -1260,234 +1151,12 @@ impl DeskBoltViewerApp {
             let sid = self.admin.direct_sftps[idx].id;
             let title = self.admin.direct_sftps[idx].title.clone();
             let mut open = true;
-            Window::new(format!("{title}##sftp_{sid}"))
-                .open(&mut open)
-                .default_size([960.0, 580.0])
-                .show(ctx, |ui| {
-                    let sf = &mut self.admin.direct_sftps[idx];
-                    if sf.need_auth {
-                        egui::Grid::new(("sftp_auth", sid)).num_columns(2).show(ui, |ui| {
-                            ui.label("Username:");
-                            ui.text_edit_singleline(&mut sf.username);
-                            ui.end_row();
-                            ui.label("Password:");
-                            ui.add(egui::TextEdit::singleline(&mut sf.password).password(true));
-                            ui.end_row();
-                            ui.label("Private Key Path:");
-                            ui.text_edit_singleline(&mut sf.key_path);
-                            ui.end_row();
-                        });
-                        if ui.button("Connect SFTP").clicked() {
-                            start_sftp_worker(sf, &self.runtime, ctx, false);
-                        }
-                        ui.label(&sf.status);
-                        return;
-                    }
-                    if let Some(fp) = sf.pending_tofu_fp.clone() {
-                        ui.strong("Verify SSH Host Key Fingerprint");
-                        ui.monospace(&fp);
-                        if ui.button("Trust & Connect").clicked() {
-                            if let Some(hid) = sf.host_id {
-                                let _ = self.db.set_pinned_fingerprint(hid, Some(&fp));
-                            }
-                            sf.pinned_fp = Some(fp);
-                            sf.pending_tofu_fp = None;
-                            start_sftp_worker(sf, &self.runtime, ctx, true);
-                        }
-                        return;
-                    }
-                    if let Some((exp, obs)) = sf.mismatch_fps.clone() {
-                        ui.colored_label(Color32::RED, "Warning: SSH Host Key Changed");
-                        ui.monospace(format!("Expected: {exp}\nObserved: {obs}"));
-                        if ui.button("Replace Key & Reconnect").clicked() {
-                            if let Some(hid) = sf.host_id {
-                                let _ = self.db.set_pinned_fingerprint(hid, Some(&obs));
-                            }
-                            sf.pinned_fp = Some(obs);
-                            sf.mismatch_fps = None;
-                            start_sftp_worker(sf, &self.runtime, ctx, true);
-                        }
-                        return;
-                    }
-
-                    ui.horizontal(|ui| {
-                        ui.label(&sf.status);
-                        if ui.button("Compare & Sync...").clicked() {
-                            sf.remote_hash_tree = None;
-                            if let Some(tx) = &sf.cmd_tx {
-                                let _ = tx.try_send(SftpWorkerCmd::HashTree(sf.remote_path.clone()));
-                            }
-                            let (tx, rx) = std::sync::mpsc::channel();
-                            let ldir = sf.local_path.clone();
-                            self.runtime.spawn(async move {
-                                let _ = tx.send(scan_local_hash_tree(&ldir).await);
-                            });
-                            self.admin.sync_modal = Some(SyncDiffModal {
-                                title: format!("Compare & Sync - {}", sf.title),
-                                deskbolt_session_id: None,
-                                sftp_id: Some(sf.id),
-                                local_dir: sf.local_path.clone(),
-                                remote_dir: sf.remote_path.clone(),
-                                mode: SyncMode::TwoWayNewest,
-                                local_tree: None,
-                                remote_tree: None,
-                                diffs: Vec::new(),
-                                status: "Computing SHA-256 manifests...".into(),
-                                local_rx: Some(rx),
-                                exclude_globs: String::new(),
-                            });
-                        }
-                    });
-                    ui.separator();
-
-                    let sf = &mut self.admin.direct_sftps[idx];
-                    ui.columns(2, |cols| {
-                        cols[0].group(|ui| {
-                            ui.strong("Local Computer");
-                            ui.horizontal(|ui| {
-                                let mut lp = sf.local_path.to_string_lossy().into_owned();
-                                if ui.text_edit_singleline(&mut lp).lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                                    sf.local_path = PathBuf::from(lp);
-                                    sf.local_entries = read_local_dir(&sf.local_path).unwrap_or_default();
-                                }
-                                if ui.button("Up").clicked()
-                                    && let Some(p) = sf.local_path.parent()
-                                {
-                                    sf.local_path = p.to_path_buf();
-                                    sf.local_entries = read_local_dir(&sf.local_path).unwrap_or_default();
-                                }
-                                if ui.button("Upload ->").clicked() {
-                                    let sel: Vec<String> = sf.local_selected.iter().cloned().collect();
-                                    for name in sel {
-                                        if let Some(e) = sf.local_entries.iter().find(|x| x.name == name)
-                                            && !e.is_dir
-                                            && let Some(tx) = &sf.cmd_tx
-                                        {
-                                            let _ = tx.try_send(SftpWorkerCmd::Upload {
-                                                local: sf.local_path.join(&name),
-                                                remote: join_remote_path(&sf.remote_path, &name),
-                                            });
-                                        }
-                                    }
-                                }
-                            });
-                            ScrollArea::vertical().id_salt(("sftp_loc", sid)).show(ui, |ui| {
-                                for e in sf.local_entries.clone() {
-                                    let is_sel = sf.local_selected.contains(&e.name);
-                                    let lbl = if e.is_dir { format!("[DIR] {}", e.name) } else { format!("{} ({})", e.name, format_bytes(e.size)) };
-                                    let r = ui.selectable_label(is_sel, lbl);
-                                    if r.clicked() {
-                                        if !ui.input(|i| i.modifiers.ctrl) {
-                                            sf.local_selected.clear();
-                                        }
-                                        if is_sel { sf.local_selected.remove(&e.name); } else { sf.local_selected.insert(e.name.clone()); }
-                                    }
-                                    if r.double_clicked() && e.is_dir {
-                                        sf.local_path = sf.local_path.join(&e.name);
-                                        sf.local_entries = read_local_dir(&sf.local_path).unwrap_or_default();
-                                    }
-                                }
-                            });
-                        });
-
-                        cols[1].group(|ui| {
-                            ui.strong("Remote SFTP Host");
-                            ui.horizontal(|ui| {
-                                if ui.text_edit_singleline(&mut sf.remote_path).lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
-                                    && let Some(tx) = &sf.cmd_tx
-                                {
-                                    let _ = tx.try_send(SftpWorkerCmd::ListDir(sf.remote_path.clone()));
-                                }
-                                if ui.button("Up").clicked()
-                                    && let Some(tx) = &sf.cmd_tx
-                                {
-                                    let p = parent_remote_path(&sf.remote_path);
-                                    let _ = tx.try_send(SftpWorkerCmd::ListDir(p));
-                                }
-                                if ui.button("<- Download").clicked() {
-                                    let sel: Vec<String> = sf.remote_selected.iter().cloned().collect();
-                                    for name in sel {
-                                        if let Some(e) = sf.remote_entries.iter().find(|x| x.name == name)
-                                            && !e.is_dir
-                                            && let Some(tx) = &sf.cmd_tx
-                                        {
-                                            let _ = tx.try_send(SftpWorkerCmd::Download {
-                                                remote: join_remote_path(&sf.remote_path, &name),
-                                                local: sf.local_path.join(&name),
-                                            });
-                                        }
-                                    }
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                ui.add(egui::TextEdit::singleline(&mut sf.remote_mkdir).hint_text("New folder").desired_width(110.0));
-                                if ui.button("Create").clicked() && !sf.remote_mkdir.trim().is_empty()
-                                    && let Some(tx) = &sf.cmd_tx
-                                {
-                                    let rp = join_remote_path(&sf.remote_path, sf.remote_mkdir.trim());
-                                    sf.remote_mkdir.clear();
-                                    let _ = tx.try_send(SftpWorkerCmd::Mkdir(rp));
-                                }
-                            });
-                            ScrollArea::vertical().id_salt(("sftp_rem", sid)).show(ui, |ui| {
-                                for e in sf.remote_entries.clone() {
-                                    let is_sel = sf.remote_selected.contains(&e.name);
-                                    let lbl = if e.is_dir { format!("[DIR] {}", e.name) } else { format!("{} ({})", e.name, format_bytes(e.size)) };
-                                    let r = ui.selectable_label(is_sel, lbl);
-                                    if r.clicked() {
-                                        if !ui.input(|i| i.modifiers.ctrl) {
-                                            sf.remote_selected.clear();
-                                        }
-                                        if is_sel { sf.remote_selected.remove(&e.name); } else { sf.remote_selected.insert(e.name.clone()); }
-                                    }
-                                    r.context_menu(|ui| {
-                                        if !e.is_dir && ui.button("Quick Edit").clicked()
-                                            && let Some(tx) = &sf.cmd_tx
-                                        {
-                                            let _ = tx.try_send(SftpWorkerCmd::FetchText(join_remote_path(&sf.remote_path, &e.name)));
-                                            ui.close();
-                                        }
-                                        if !e.is_dir && ui.button("Tail Live Log").clicked()
-                                            && let Some(tx) = &sf.cmd_tx
-                                        {
-                                            let rp = join_remote_path(&sf.remote_path, &e.name);
-                                            sf.log_tail = Some(LogTailBuffer {
-                                                remote_path: rp.clone(),
-                                                text: String::new(),
-                                                next_offset: 0,
-                                                following: true,
-                                                status: Some("Tailing...".into()),
-                                            });
-                                            let _ = tx.try_send(SftpWorkerCmd::Tail { path: rp, offset: 0 });
-                                            ui.close();
-                                        }
-                                        if ui.button("Delete").clicked()
-                                            && let Some(tx) = &sf.cmd_tx
-                                        {
-                                            let _ = tx.try_send(SftpWorkerCmd::Delete {
-                                                path: join_remote_path(&sf.remote_path, &e.name),
-                                                is_dir: e.is_dir,
-                                            });
-                                            ui.close();
-                                        }
-                                    });
-                                    if r.double_clicked() {
-                                        let next = join_remote_path(&sf.remote_path, &e.name);
-                                        if e.is_dir {
-                                            if let Some(tx) = &sf.cmd_tx {
-                                                let _ = tx.try_send(SftpWorkerCmd::ListDir(next));
-                                            }
-                                        } else if crate::sftp_sync::is_quick_edit_ext(&e.name)
-                                            && let Some(tx) = &sf.cmd_tx
-                                        {
-                                            let _ = tx.try_send(SftpWorkerCmd::FetchText(next));
-                                        }
-                                    }
-                                }
-                            });
-                        });
-                    });
-                });
+            if !self.panes.sftp_docked(sid) {
+                Window::new(format!("{title}##sftp_{sid}"))
+                    .open(&mut open)
+                    .default_size([960.0, 580.0])
+                    .show(ctx, |ui| self.render_sftp_pane(ui,idx));
+            }
 
             // Quick Edit & Live Tail modals for SFTP
             if let Some(mut qe) = self.admin.direct_sftps[idx].quick_edit.take() {
@@ -2575,5 +2244,352 @@ impl DeskBoltViewerApp {
                 rows: r,
             }));
         }
+    }
+}
+
+impl DeskBoltViewerApp {
+    pub(crate) fn render_term_pane(&mut self, ui: &mut egui::Ui, idx: usize) {
+        let tid = self.admin.direct_terminals[idx].id;
+        let ctx = &ui.ctx().clone();
+        let tab = &mut self.admin.direct_terminals[idx];
+        if tab.need_auth {
+            if tab.is_serial {
+                ui.horizontal(|ui| {
+                    ui.label("Port:");
+                    ui.text_edit_singleline(&mut tab.serial_port);
+                    ui.label("Baud:");
+                    let mut b_str = tab.baud_rate.to_string();
+                    ui.add(egui::TextEdit::singleline(&mut b_str).desired_width(70.0));
+                    if let Ok(b) = b_str.trim().parse::<u32>() {
+                        tab.baud_rate = b;
+                    }
+                    if ui.button("Open Serial").clicked() {
+                        let c = ctx.clone();
+                        let (tx, rx) = spawn_local_serial_terminal(
+                            tab.serial_port.clone(),
+                            tab.baud_rate,
+                            8,
+                            SerialParity::None,
+                            1,
+                            Arc::new(move || c.request_repaint()),
+                        );
+                        tab.cmd_tx = Some(tx);
+                        tab.ev_rx = Some(rx);
+                        tab.need_auth = false;
+                    }
+                });
+            } else {
+                egui::Grid::new(("ssh_auth", tid)).num_columns(2).show(ui, |ui| {
+                    ui.label("Username:");
+                    ui.text_edit_singleline(&mut tab.username);
+                    ui.end_row();
+                    ui.label("Password:");
+                    ui.add(egui::TextEdit::singleline(&mut tab.password).password(true));
+                    ui.end_row();
+                    ui.label("Private Key Path:");
+                    ui.text_edit_singleline(&mut tab.key_path);
+                    ui.end_row();
+                    ui.label("Key Passphrase:");
+                    ui.add(egui::TextEdit::singleline(&mut tab.passphrase).password(true));
+                    ui.end_row();
+                });
+                if ui.button("Connect SSH2").clicked() {
+                    start_ssh_tab_connection(tab, &self.runtime, ctx, false);
+                }
+            }
+            ui.label(&tab.status);
+            return;
+        }
+
+        if let Some(fp) = tab.pending_tofu_fp.clone() {
+            ui.strong("Verify SSH Host Key Fingerprint");
+            ui.monospace(&fp);
+            if ui.button("Trust & Save Host Key").clicked() {
+                if let Some(hid) = tab.host_id {
+                    let _ = self.db.set_pinned_fingerprint(hid, Some(&fp));
+                }
+                tab.pinned_fp = Some(fp);
+                tab.pending_tofu_fp = None;
+                start_ssh_tab_connection(tab, &self.runtime, ctx, true);
+            }
+            return;
+        }
+        if let Some((exp, obs)) = tab.mismatch_fps.clone() {
+            ui.colored_label(Color32::RED, "Warning: SSH Host Key Changed");
+            ui.monospace(format!("Expected: {exp}\nObserved: {obs}"));
+            if ui.button("Replace Key & Reconnect").clicked() {
+                if let Some(hid) = tab.host_id {
+                    let _ = self.db.set_pinned_fingerprint(hid, Some(&obs));
+                }
+                tab.pinned_fp = Some(obs);
+                tab.mismatch_fps = None;
+                start_ssh_tab_connection(tab, &self.runtime, ctx, true);
+            }
+            return;
+        }
+
+        let cmd_tx_opt = tab.cmd_tx.clone();
+        let status = tab.status.clone();
+        let mut emu_ptr = std::mem::replace(&mut tab.emu, TerminalEmulator::new(1, 1));
+        let mut send_bytes = Vec::new();
+        let mut resize_to = None;
+        let saved = render_terminal_surface(
+            ui,
+            tid,
+            &status,
+            &mut emu_ptr,
+            &mut self.admin.snippets_open,
+            &self.admin.snippets,
+            &mut self.admin.snippet_name,
+            &mut self.admin.snippet_cmd,
+            &mut self.admin.snippet_cat,
+            &self.db,
+            &mut send_bytes,
+            &mut resize_to,
+        );
+        self.admin.direct_terminals[idx].emu = emu_ptr;
+        if saved {
+            self.reload_snippets();
+        }
+        if !send_bytes.is_empty()
+            && let Some(tx) = &cmd_tx_opt
+        {
+            let _ = tx.try_send(DirectTerminalCmd::Write(send_bytes));
+        }
+        if let Some((c, r)) = resize_to
+            && let Some(tx) = &cmd_tx_opt
+        {
+            let _ = tx.try_send(DirectTerminalCmd::Resize { cols: c, rows: r });
+        }
+    }
+}
+
+impl DeskBoltViewerApp {
+    pub(crate) fn render_sftp_pane(&mut self, ui: &mut egui::Ui, idx: usize) {
+        let sid = self.admin.direct_sftps[idx].id;
+        let ctx = &ui.ctx().clone();
+        let sf = &mut self.admin.direct_sftps[idx];
+        if sf.need_auth {
+            egui::Grid::new(("sftp_auth", sid)).num_columns(2).show(ui, |ui| {
+                ui.label("Username:");
+                ui.text_edit_singleline(&mut sf.username);
+                ui.end_row();
+                ui.label("Password:");
+                ui.add(egui::TextEdit::singleline(&mut sf.password).password(true));
+                ui.end_row();
+                ui.label("Private Key Path:");
+                ui.text_edit_singleline(&mut sf.key_path);
+                ui.end_row();
+            });
+            if ui.button("Connect SFTP").clicked() {
+                start_sftp_worker(sf, &self.runtime, ctx, false);
+            }
+            ui.label(&sf.status);
+            return;
+        }
+        if let Some(fp) = sf.pending_tofu_fp.clone() {
+            ui.strong("Verify SSH Host Key Fingerprint");
+            ui.monospace(&fp);
+            if ui.button("Trust & Connect").clicked() {
+                if let Some(hid) = sf.host_id {
+                    let _ = self.db.set_pinned_fingerprint(hid, Some(&fp));
+                }
+                sf.pinned_fp = Some(fp);
+                sf.pending_tofu_fp = None;
+                start_sftp_worker(sf, &self.runtime, ctx, true);
+            }
+            return;
+        }
+        if let Some((exp, obs)) = sf.mismatch_fps.clone() {
+            ui.colored_label(Color32::RED, "Warning: SSH Host Key Changed");
+            ui.monospace(format!("Expected: {exp}\nObserved: {obs}"));
+            if ui.button("Replace Key & Reconnect").clicked() {
+                if let Some(hid) = sf.host_id {
+                    let _ = self.db.set_pinned_fingerprint(hid, Some(&obs));
+                }
+                sf.pinned_fp = Some(obs);
+                sf.mismatch_fps = None;
+                start_sftp_worker(sf, &self.runtime, ctx, true);
+            }
+            return;
+        }
+
+        ui.horizontal(|ui| {
+            ui.label(&sf.status);
+            if ui.button("Compare & Sync...").clicked() {
+                sf.remote_hash_tree = None;
+                if let Some(tx) = &sf.cmd_tx {
+                    let _ = tx.try_send(SftpWorkerCmd::HashTree(sf.remote_path.clone()));
+                }
+                let (tx, rx) = std::sync::mpsc::channel();
+                let ldir = sf.local_path.clone();
+                self.runtime.spawn(async move {
+                    let _ = tx.send(scan_local_hash_tree(&ldir).await);
+                });
+                self.admin.sync_modal = Some(SyncDiffModal {
+                    title: format!("Compare & Sync - {}", sf.title),
+                    deskbolt_session_id: None,
+                    sftp_id: Some(sf.id),
+                    local_dir: sf.local_path.clone(),
+                    remote_dir: sf.remote_path.clone(),
+                    mode: SyncMode::TwoWayNewest,
+                    local_tree: None,
+                    remote_tree: None,
+                    diffs: Vec::new(),
+                    status: "Computing SHA-256 manifests...".into(),
+                    local_rx: Some(rx),
+                    exclude_globs: String::new(),
+                });
+            }
+        });
+        ui.separator();
+
+        let sf = &mut self.admin.direct_sftps[idx];
+        ui.columns(2, |cols| {
+            cols[0].group(|ui| {
+                ui.strong("Local Computer");
+                ui.horizontal(|ui| {
+                    let mut lp = sf.local_path.to_string_lossy().into_owned();
+                    if ui.text_edit_singleline(&mut lp).lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        sf.local_path = PathBuf::from(lp);
+                        sf.local_entries = read_local_dir(&sf.local_path).unwrap_or_default();
+                    }
+                    if ui.button("Up").clicked()
+                        && let Some(p) = sf.local_path.parent()
+                    {
+                        sf.local_path = p.to_path_buf();
+                        sf.local_entries = read_local_dir(&sf.local_path).unwrap_or_default();
+                    }
+                    if ui.button("Upload ->").clicked() {
+                        let sel: Vec<String> = sf.local_selected.iter().cloned().collect();
+                        for name in sel {
+                            if let Some(e) = sf.local_entries.iter().find(|x| x.name == name)
+                                && !e.is_dir
+                                && let Some(tx) = &sf.cmd_tx
+                            {
+                                let _ = tx.try_send(SftpWorkerCmd::Upload {
+                                    local: sf.local_path.join(&name),
+                                    remote: join_remote_path(&sf.remote_path, &name),
+                                });
+                            }
+                        }
+                    }
+                });
+                ScrollArea::vertical().id_salt(("sftp_loc", sid)).show(ui, |ui| {
+                    for e in sf.local_entries.clone() {
+                        let is_sel = sf.local_selected.contains(&e.name);
+                        let lbl = if e.is_dir { format!("[DIR] {}", e.name) } else { format!("{} ({})", e.name, format_bytes(e.size)) };
+                        let r = ui.selectable_label(is_sel, lbl);
+                        if r.clicked() {
+                            if !ui.input(|i| i.modifiers.ctrl) {
+                                sf.local_selected.clear();
+                            }
+                            if is_sel { sf.local_selected.remove(&e.name); } else { sf.local_selected.insert(e.name.clone()); }
+                        }
+                        if r.double_clicked() && e.is_dir {
+                            sf.local_path = sf.local_path.join(&e.name);
+                            sf.local_entries = read_local_dir(&sf.local_path).unwrap_or_default();
+                        }
+                    }
+                });
+            });
+
+            cols[1].group(|ui| {
+                ui.strong("Remote SFTP Host");
+                ui.horizontal(|ui| {
+                    if ui.text_edit_singleline(&mut sf.remote_path).lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
+                        && let Some(tx) = &sf.cmd_tx
+                    {
+                        let _ = tx.try_send(SftpWorkerCmd::ListDir(sf.remote_path.clone()));
+                    }
+                    if ui.button("Up").clicked()
+                        && let Some(tx) = &sf.cmd_tx
+                    {
+                        let p = parent_remote_path(&sf.remote_path);
+                        let _ = tx.try_send(SftpWorkerCmd::ListDir(p));
+                    }
+                    if ui.button("<- Download").clicked() {
+                        let sel: Vec<String> = sf.remote_selected.iter().cloned().collect();
+                        for name in sel {
+                            if let Some(e) = sf.remote_entries.iter().find(|x| x.name == name)
+                                && !e.is_dir
+                                && let Some(tx) = &sf.cmd_tx
+                            {
+                                let _ = tx.try_send(SftpWorkerCmd::Download {
+                                    remote: join_remote_path(&sf.remote_path, &name),
+                                    local: sf.local_path.join(&name),
+                                });
+                            }
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut sf.remote_mkdir).hint_text("New folder").desired_width(110.0));
+                    if ui.button("Create").clicked() && !sf.remote_mkdir.trim().is_empty()
+                        && let Some(tx) = &sf.cmd_tx
+                    {
+                        let rp = join_remote_path(&sf.remote_path, sf.remote_mkdir.trim());
+                        sf.remote_mkdir.clear();
+                        let _ = tx.try_send(SftpWorkerCmd::Mkdir(rp));
+                    }
+                });
+                ScrollArea::vertical().id_salt(("sftp_rem", sid)).show(ui, |ui| {
+                    for e in sf.remote_entries.clone() {
+                        let is_sel = sf.remote_selected.contains(&e.name);
+                        let lbl = if e.is_dir { format!("[DIR] {}", e.name) } else { format!("{} ({})", e.name, format_bytes(e.size)) };
+                        let r = ui.selectable_label(is_sel, lbl);
+                        if r.clicked() {
+                            if !ui.input(|i| i.modifiers.ctrl) {
+                                sf.remote_selected.clear();
+                            }
+                            if is_sel { sf.remote_selected.remove(&e.name); } else { sf.remote_selected.insert(e.name.clone()); }
+                        }
+                        r.context_menu(|ui| {
+                            if !e.is_dir && ui.button("Quick Edit").clicked()
+                                && let Some(tx) = &sf.cmd_tx
+                            {
+                                let _ = tx.try_send(SftpWorkerCmd::FetchText(join_remote_path(&sf.remote_path, &e.name)));
+                                ui.close();
+                            }
+                            if !e.is_dir && ui.button("Tail Live Log").clicked()
+                                && let Some(tx) = &sf.cmd_tx
+                            {
+                                let rp = join_remote_path(&sf.remote_path, &e.name);
+                                sf.log_tail = Some(LogTailBuffer {
+                                    remote_path: rp.clone(),
+                                    text: String::new(),
+                                    next_offset: 0,
+                                    following: true,
+                                    status: Some("Tailing...".into()),
+                                });
+                                let _ = tx.try_send(SftpWorkerCmd::Tail { path: rp, offset: 0 });
+                                ui.close();
+                            }
+                            if ui.button("Delete").clicked()
+                                && let Some(tx) = &sf.cmd_tx
+                            {
+                                let _ = tx.try_send(SftpWorkerCmd::Delete {
+                                    path: join_remote_path(&sf.remote_path, &e.name),
+                                    is_dir: e.is_dir,
+                                });
+                                ui.close();
+                            }
+                        });
+                        if r.double_clicked() {
+                            let next = join_remote_path(&sf.remote_path, &e.name);
+                            if e.is_dir {
+                                if let Some(tx) = &sf.cmd_tx {
+                                    let _ = tx.try_send(SftpWorkerCmd::ListDir(next));
+                                }
+                            } else if crate::sftp_sync::is_quick_edit_ext(&e.name)
+                                && let Some(tx) = &sf.cmd_tx
+                            {
+                                let _ = tx.try_send(SftpWorkerCmd::FetchText(next));
+                            }
+                        }
+                    }
+                });
+            });
+        });
     }
 }

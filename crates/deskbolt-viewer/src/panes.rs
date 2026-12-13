@@ -8,14 +8,32 @@ enum Content {
     Terminal,
     Log,
     Desktop(u64),
+    Files,
+    DirectShell(u64),
+    Sftp(u64),
 }
 #[derive(Default)]
 pub(crate) struct Panes {
     stack: bool,
     content: Content,
     secondary_focus: bool,
+    rendered: Option<(u64, Content)>,
+    file_owner: Option<u64>,
 }
 impl Panes {
+    pub fn begin_frame(&mut self) {
+        self.rendered = None;
+    }
+    pub fn files_docked(&self, id: u64) -> bool {
+        self.rendered == Some((id, Content::Files))
+    }
+    pub fn term_docked(&self, id: u64) -> bool {
+        self.rendered
+            .is_some_and(|(_, c)| c == Content::DirectShell(id))
+    }
+    pub fn sftp_docked(&self, id: u64) -> bool {
+        self.rendered.is_some_and(|(_, c)| c == Content::Sftp(id))
+    }
     pub fn terminal(&self, id: u64, active: Option<u64>) -> bool {
         active == Some(id) && self.content == Content::Terminal
     }
@@ -27,6 +45,7 @@ impl Panes {
         ui: &mut Ui,
         tabs: &[(u64, String, SessionMode, bool)],
         active: Option<u64>,
+        admin: &crate::admin_ui::AdminUiState,
     ) {
         ui.menu_button("Layout", |ui| {
             ui.selectable_value(&mut self.content, Content::Single, "Single");
@@ -37,6 +56,21 @@ impl Panes {
             ui.label("Second pane");
             ui.selectable_value(&mut self.content, Content::Terminal, "Terminal");
             ui.selectable_value(&mut self.content, Content::Log, "Live log");
+            ui.selectable_value(&mut self.content, Content::Files, "File Transfer");
+            for tab in &admin.direct_terminals {
+                ui.selectable_value(
+                    &mut self.content,
+                    Content::DirectShell(tab.id),
+                    format!("Terminal · {}", tab.title),
+                );
+            }
+            for sf in &admin.direct_sftps {
+                ui.selectable_value(
+                    &mut self.content,
+                    Content::Sftp(sf.id),
+                    format!("Files · {}", sf.title),
+                );
+            }
             for (id, title, _, _) in tabs {
                 if Some(*id) != active {
                     ui.selectable_value(&mut self.content, Content::Desktop(*id), title.as_str());
@@ -50,7 +84,10 @@ impl Panes {
         {
             self.content = Content::Single;
         }
-        if self.content != Content::Terminal {
+        if !matches!(
+            self.content,
+            Content::Terminal | Content::DirectShell(_) | Content::Sftp(_) | Content::Files
+        ) {
             self.secondary_focus = false;
         }
     }
@@ -60,7 +97,26 @@ impl DeskBoltViewerApp {
         let id = self.sessions[idx].id;
         self.panes
             .normalize(id, |n| self.sessions.iter().any(|s| s.id == n));
+        let terminal = |id| self.admin.direct_terminals.iter().position(|t| t.id == id);
+        let files = |id| self.admin.direct_sftps.iter().position(|t| t.id == id);
+        let direct = match self.panes.content {
+            Content::DirectShell(id) => terminal(id),
+            Content::Sftp(id) => files(id),
+            _ => None,
+        };
+        if direct.is_none()
+            && matches!(
+                self.panes.content,
+                Content::DirectShell(_) | Content::Sftp(_)
+            )
+        {
+            self.panes.content = Content::Single;
+        }
         let content = self.panes.content;
+        if content != Content::Files {
+            self.panes.file_owner = None;
+        }
+        self.panes.rendered = Some((id, content));
         if content == Content::Single {
             return blocked;
         }
@@ -78,6 +134,33 @@ impl DeskBoltViewerApp {
                 Content::Terminal => {
                     if !blocked {
                         self.session_terminal(ui, idx);
+                    }
+                }
+                Content::DirectShell(_) => {
+                    if let Some(index) = direct {
+                        self.render_term_pane(ui, index);
+                    }
+                }
+                Content::Sftp(_) => {
+                    if let Some(index) = direct {
+                        self.render_sftp_pane(ui, index);
+                    }
+                }
+                Content::Files => {
+                    if matches!(
+                        self.sessions[idx].phase,
+                        crate::session::ConnectionPhase::Connected
+                    ) {
+                        if self.panes.file_owner != Some(id) {
+                            self.sessions[idx].send_cmd(SessionCommand::File(
+                                deskbolt_proto::FileTransferMsg::ListRootsReq,
+                            ));
+                            self.panes.file_owner = Some(id);
+                        }
+                        self.render_file_transfer_inner(ui, idx);
+                    } else {
+                        self.panes.file_owner = None;
+                        ui.label("Sign in to browse files.");
                     }
                 }
                 Content::Log => {
@@ -147,7 +230,9 @@ impl DeskBoltViewerApp {
                 }
             }
         });
-        if content == Content::Terminal && ui.input(|i| i.pointer.any_pressed()) {
+        if !matches!(content, Content::Log | Content::Desktop(_))
+            && ui.input(|i| i.pointer.any_pressed())
+        {
             let inside = ui.input(|i| {
                 i.pointer
                     .interact_pos()
@@ -158,12 +243,27 @@ impl DeskBoltViewerApp {
             }
             self.panes.secondary_focus = inside;
         }
-        blocked || self.panes.secondary_focus
+        blocked || self.panes.secondary_focus || ui.ctx().egui_wants_keyboard_input()
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_suppress_a_window_while_its_pane_is_rendered() {
+        let mut panes = Panes {
+            rendered: Some((1, Content::DirectShell(3))),
+            ..Default::default()
+        };
+        assert!(panes.term_docked(3));
+        assert!(!panes.term_docked(1));
+        assert!(!panes.sftp_docked(3));
+        panes.rendered = Some((2, Content::Files));
+        assert!(!panes.files_docked(1));
+        assert!(panes.files_docked(2));
+        panes.begin_frame();
+        assert!(!panes.files_docked(2));
+    }
     #[test]
     fn drops_missing_or_duplicate_desktops() {
         let mut panes = Panes {
