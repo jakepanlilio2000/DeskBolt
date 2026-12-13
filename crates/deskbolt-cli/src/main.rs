@@ -19,6 +19,7 @@ const HELP: &str = "DeskBolt CLI
   deskbolt-cli verify-update <binary> <manifest.json> <signature.hex> <public-key.hex>
 
 For remote requests, use a saved name or UUID and supply the password on standard input.
+Set DESKBOLT_USER for named accounts and supply a second line for a six-digit code if required.
 Set DESKBOLT_PHONEBOOK to select another address book.";
 
 #[derive(Debug, PartialEq)]
@@ -62,7 +63,7 @@ fn parse(args: &[String]) -> Result<Action, String> {
         _ => Err(format!("Invalid arguments.\n{HELP}")),
     }
 }
-fn password() -> Result<Vec<u8>, String> {
+fn credentials() -> Result<client::Login, String> {
     if io::stdin().is_terminal() {
         return Err("Supply the host password through standard input.".into());
     }
@@ -80,10 +81,27 @@ fn password() -> Result<Vec<u8>, String> {
             data.pop();
         }
     }
-    if data.is_empty() || data.contains(&b'\n') {
-        return Err("Expected one password line.".into());
+    let username = env::var("DESKBOLT_USER").ok();
+    let mut lines = data.split(|b| *b == b'\n');
+    let password = lines.next().unwrap_or_default();
+    let password = password.strip_suffix(b"\r").unwrap_or(password);
+    let totp = lines.next();
+    if password.is_empty()
+        || lines.next().is_some()
+        || username
+            .as_ref()
+            .is_some_and(|s| s.trim().is_empty() || s.len() > 64)
+        || totp.is_some_and(|code| {
+            username.is_none() || code.len() != 6 || !code.iter().all(u8::is_ascii_digit)
+        })
+    {
+        return Err("Expected a password and an optional six-digit account code.".into());
     }
-    Ok(data)
+    Ok(client::Login {
+        username,
+        password: password.to_vec(),
+        totp: totp.map(|b| String::from_utf8_lossy(b).into_owned()),
+    })
 }
 fn json(snapshot: &SystemSnapshot) -> Result<String, String> {
     serde_json::to_string(snapshot).map_err(|e| e.to_string())
@@ -103,7 +121,7 @@ async fn run() -> Result<(), String> {
             let endpoint = client::Endpoint::load(&db, &host)?;
             let mut session = client::Session::connect(
                 endpoint,
-                password()?,
+                credentials()?,
                 deskbolt_proto::SessionMode::FileTransfer,
             )
             .await?;
@@ -115,7 +133,7 @@ async fn run() -> Result<(), String> {
             let endpoint = client::Endpoint::load(&db, host)?;
             let mut session = client::Session::connect(
                 endpoint,
-                password()?,
+                credentials()?,
                 deskbolt_proto::SessionMode::FullControl,
             )
             .await?;

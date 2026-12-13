@@ -50,6 +50,12 @@ impl Endpoint {
     }
 }
 
+pub struct Login {
+    pub username: Option<String>,
+    pub password: Vec<u8>,
+    pub totp: Option<String>,
+}
+
 pub struct Session(Stream);
 fn describe(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -57,7 +63,7 @@ fn describe(e: impl std::fmt::Display) -> String {
 impl Session {
     pub async fn connect(
         endpoint: Endpoint,
-        password: Vec<u8>,
+        login: Login,
         mode: SessionMode,
     ) -> Result<Self, String> {
         timeout(Duration::from_secs(45), async {
@@ -86,20 +92,32 @@ impl Session {
                         .0,
                 )
             };
+            let Login {
+                username,
+                password,
+                totp,
+            } = login;
             let mut session = Session(stream);
             let nonce = proto::random_bytes().map_err(describe)?;
-            session
-                .send(
-                    ChannelId::AuthControl,
-                    &ControlMsg::ClientHello {
-                        proto_version: proto::PROTO_VERSION,
-                        client_nonce: nonce,
-                        requested_mode: mode,
-                        client_name: "Address book".into(),
-                        video_decoders: Default::default(),
-                    },
-                )
-                .await?;
+            let named = username.is_some();
+            let hello = match username {
+                Some(username) => ControlMsg::AccountHello {
+                    proto_version: proto::PROTO_VERSION,
+                    client_nonce: nonce,
+                    requested_mode: mode,
+                    username,
+                    method: proto::AccountMethod::Password,
+                    video_decoders: Default::default(),
+                },
+                None => ControlMsg::ClientHello {
+                    proto_version: proto::PROTO_VERSION,
+                    client_nonce: nonce,
+                    requested_mode: mode,
+                    client_name: "Address book".into(),
+                    video_decoders: Default::default(),
+                },
+            };
+            session.send(ChannelId::AuthControl, &hello).await?;
             let ControlMsg::ServerChallenge {
                 server_nonce,
                 argon2_salt,
@@ -122,19 +140,16 @@ impl Session {
             .await
             .map_err(describe)?
             .map_err(describe)?;
-            session
-                .send(
-                    ChannelId::AuthControl,
-                    &ControlMsg::ClientAuth {
-                        client_proof: proto::compute_client_proof(
-                            &key,
-                            &nonce,
-                            &server_nonce,
-                            &pin,
-                        ),
-                    },
-                )
-                .await?;
+            let client_proof = proto::compute_client_proof(&key, &nonce, &server_nonce, &pin);
+            let response = if named {
+                ControlMsg::AccountAuth {
+                    proof: proto::AccountProof::Password(client_proof),
+                    totp,
+                }
+            } else {
+                ControlMsg::ClientAuth { client_proof }
+            };
+            session.send(ChannelId::AuthControl, &response).await?;
             let ControlMsg::AuthResult {
                 accepted: true,
                 server_proof,
@@ -226,6 +241,116 @@ impl Session {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    #[tokio::test]
+    async fn pinned_tls_accepts_account_proof_and_rejects_wrong_pin() {
+        let identity = proto::generate_self_signed_cert(&[]).unwrap();
+        let pin = identity.fingerprint;
+        let config = proto::build_server_config(identity.cert_der, identity.key_der).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let host = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            assert!(proto::accept_tls(tcp, config.clone()).await.is_err());
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut session = Session(Box::new(proto::accept_tls(tcp, config).await.unwrap()));
+            let ControlMsg::AccountHello {
+                client_nonce,
+                username,
+                requested_mode,
+                ..
+            } = session.recv(ChannelId::AuthControl).await.unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(username, "operator");
+            let server_nonce = [12; 32];
+            let salt = [42; 16];
+            let key = proto::derive_auth_key(b"fixture", &salt, 1024, 1, 1).unwrap();
+            session
+                .send(
+                    ChannelId::AuthControl,
+                    &ControlMsg::ServerChallenge {
+                        server_nonce,
+                        argon2_salt: salt,
+                        argon2_m_kib: 1024,
+                        argon2_t: 1,
+                        argon2_p: 1,
+                    },
+                )
+                .await
+                .unwrap();
+            let ControlMsg::AccountAuth {
+                proof: proto::AccountProof::Password(proof),
+                totp,
+            } = session.recv(ChannelId::AuthControl).await.unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(totp.as_deref(), Some("012345"));
+            assert!(proto::verify_client_proof(
+                &key,
+                &client_nonce,
+                &server_nonce,
+                &pin,
+                &proof
+            ));
+            session
+                .send(
+                    ChannelId::AuthControl,
+                    &ControlMsg::AuthResult {
+                        accepted: true,
+                        server_proof: proto::compute_server_proof(
+                            &key,
+                            &server_nonce,
+                            &client_nonce,
+                            &pin,
+                        ),
+                        granted_mode: requested_mode,
+                        retry_after_secs: 0,
+                        reason: String::new(),
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                session
+                    .recv::<SysAdminMsg>(ChannelId::SysAdmin)
+                    .await
+                    .unwrap(),
+                SysAdminMsg::SystemSnapshotReq
+            );
+            session
+                .send(
+                    ChannelId::SysAdmin,
+                    &SysAdminMsg::SystemSnapshotResp {
+                        snapshot: fixture(),
+                        error: None,
+                    },
+                )
+                .await
+                .unwrap();
+        });
+        let connect = |fingerprint| {
+            Session::connect(
+                Endpoint {
+                    host: "127.0.0.1".into(),
+                    port,
+                    pin: fingerprint,
+                },
+                Login {
+                    username: Some("operator".into()),
+                    password: b"fixture".to_vec(),
+                    totp: Some("012345".into()),
+                },
+                SessionMode::FullControl,
+            )
+        };
+        assert!(connect([0; 32]).await.is_err());
+        let mut session = connect(pin).await.unwrap();
+        assert_eq!(session.snapshot().await.unwrap(), fixture());
+        host.await.unwrap();
+    }
+
     pub fn pair() -> (Session, Session) {
         let (a, b) = tokio::io::duplex(4096);
         (Session(Box::new(a)), Session(Box::new(b)))
