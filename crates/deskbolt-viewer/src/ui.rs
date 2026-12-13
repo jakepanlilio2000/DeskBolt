@@ -685,7 +685,7 @@ impl eframe::App for DeskBoltViewerApp {
                         ui.label("Quick Connect:");
                         let host_resp = ui.add(
                             egui::TextEdit::singleline(&mut self.quick_host)
-                                .hint_text("Host or IP")
+                                .hint_text("Host, IP or quic://host")
                                 .desired_width(180.0),
                         );
                         ui.label("Port:");

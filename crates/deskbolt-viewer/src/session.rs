@@ -890,6 +890,22 @@ impl UiNotifier {
     }
 }
 
+async fn open_session(
+    host: &str, port: u16, verifier: Arc<TofuServerCertVerifier>,
+) -> Result<(deskbolt_proto::quic::Stream, [u8; 32]), String> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        if let Some(name) = host.strip_prefix("quic://") {
+            let addr = tokio::net::lookup_host((name, port)).await.map_err(|e| e.to_string())?
+                .next().ok_or_else(|| "No address found.".to_owned())?;
+            return deskbolt_proto::quic::connect(addr, verifier).await.map_err(|e| e.to_string());
+        }
+        let tcp = TcpStream::connect((host, port)).await.map_err(|e| e.to_string())?;
+        let _ = tcp.set_nodelay(true);
+        let (tls, pin) = connect_tls(tcp, host, verifier).await.map_err(|e| e.to_string())?;
+        Ok((Box::new(tls) as deskbolt_proto::quic::Stream, pin))
+    }).await.map_err(|_| "Connection timed out.".to_owned())?
+}
+
 fn reboot_delay(attempt: u32) -> Option<Duration> {
     (attempt < 16).then(|| Duration::from_secs((1u64 << attempt.min(5)).min(30)))
 }
@@ -936,7 +952,7 @@ async fn run_session_task(
         tokio::task::spawn_blocking(platform_video_decoders).await.unwrap_or_default()
     };
     let mut expected_pin = pinned_fp_str.as_deref().and_then(|s| parse_fingerprint(s).ok());
-    let addr = format!("{host}:{port}");
+
 
     let mut resume = None;
     'connection: loop {
@@ -971,33 +987,13 @@ async fn run_session_task(
                 }
             }
         }
-        let tcp = match tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(&addr)).await {
-            Ok(Ok(s)) => {
-                let _ = s.set_nodelay(true);
-                s
-            }
-            _ if resume.is_some() => continue,
-            Ok(Err(e)) => {
-                notify(SessionUiEvent::PhaseChanged(ConnectionPhase::Disconnected(
-                    format!("Could not connect to {addr}: {e}"),
-                )));
-                return;
-            }
-            Err(_) => {
-                notify(SessionUiEvent::PhaseChanged(ConnectionPhase::Disconnected(
-                    "Connection timed out after 5 seconds.".into(),
-                )));
-                return;
-            }
-        };
-
         let policy = match expected_pin {
             Some(pin) => TofuPinPolicy::ExpectPinned(pin),
             None => TofuPinPolicy::ProbeFirstUse,
         };
         let verifier = Arc::new(TofuServerCertVerifier::new(policy));
 
-        match connect_tls(tcp, &host, verifier.clone()).await {
+        match open_session(&host, port, verifier.clone()).await {
             Ok((stream, observed_fp)) => {
                 if expected_pin.is_some() {
                     break (stream, observed_fp);
@@ -1059,8 +1055,9 @@ async fn run_session_task(
                         }
                     }
                 }
+                if resume.is_some() { continue; }
                 notify(SessionUiEvent::PhaseChanged(ConnectionPhase::Disconnected(
-                    format!("TLS handshake failed: {e}"),
+                    format!("Connection failed: {e}"),
                 )));
                 return;
             }
@@ -1232,17 +1229,8 @@ async fn run_session_task(
                 let Some(pin) = expected_pin else {
                     return;
                 };
-                let Ok(Ok(tcp2)) =
-                    tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(&addr)).await
-                else {
-                    notify(SessionUiEvent::PhaseChanged(ConnectionPhase::Disconnected(
-                        "Could not reconnect to host.".into(),
-                    )));
-                    return;
-                };
-                let _ = tcp2.set_nodelay(true);
                 let v2 = Arc::new(TofuServerCertVerifier::new(TofuPinPolicy::ExpectPinned(pin)));
-                match connect_tls(tcp2, &host, v2).await {
+                match open_session(&host, port, v2).await {
                     Ok(pair) => tls_stream = pair,
                     Err(e) => {
                         notify(SessionUiEvent::PhaseChanged(ConnectionPhase::Disconnected(

@@ -10,13 +10,17 @@ use std::time::{Duration, Instant};
 use deskbolt_proto::{
     AccountMethod, AccountProof, ARGON2_M_KIB, ARGON2_P_COST, ARGON2_T_COST, AsyncFrameReader, ChannelId, ClipboardSync, CommsMsg, ControlMsg,
     FLAG_KEYFRAME, FLAG_NONE, FLAG_URGENT, FileTransferMsg, Frame, InputMsg, IpRateLimiter,
-    IpcMsg, NONCE_LEN, PROTO_VERSION, PowerMsg, SALT_LEN, ServerTlsStream, SessionMode,
+    IpcMsg, NONCE_LEN, PROTO_VERSION, PowerMsg, SALT_LEN, SessionMode,
     SpecialAction, StoredCredential, SysAdminMsg, TerminalMsg, TlsServerConfig, TunnelMsg,
     VideoMsg, VoiceControls, VoiceEngine, accept_tls, build_server_config, compute_server_proof,
     pack_message, random_bytes, read_frame_async, sha256_fingerprint, unpack_message,
     verify_client_proof, write_frame_async,
 };
-use tokio::io::{AsyncRead, AsyncWrite};
+use deskbolt_proto::quic::{self, Stream};
+enum Incoming {
+    Tcp(tokio::net::TcpStream),
+    Quic(quic::Incoming),
+}
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, broadcast, mpsc, watch};
 use tracing::{info, warn};
@@ -123,6 +127,12 @@ pub async fn serve_listener_with_policy(
     }
     let cert_fp = sha256_fingerprint(&cert_der);
     let tls_cfg = build_server_config(cert_der, key_der).map_err(|e| e.to_string())?;
+    let udp = if policy.quic {
+        let addr = listener.local_addr().map_err(|e| e.to_string())?;
+        Some(quic::listen(addr, &tls_cfg).map_err(|e| format!("UDP listener: {e}"))?)
+    } else {
+        None
+    };
     let limiter = Arc::new(Mutex::new(match policy.lockout_threshold {
         Some(t) => IpRateLimiter::with_limits(t, policy.ban_duration_secs),
         None => IpRateLimiter::new(),
@@ -140,10 +150,18 @@ pub async fn serve_listener_with_policy(
                     break;
                 }
             }
-            accepted = listener.accept() => {
+            accepted = async {
+                tokio::select! {
+                    tcp = listener.accept() => tcp.map(|(s, peer)| (Incoming::Tcp(s), peer)),
+                    Some(q) = async { udp.as_ref()?.accept().await }, if udp.is_some() => {
+                        let peer = q.remote_address();
+                        Ok((Incoming::Quic(q), peer))
+                    }
+                }
+            } => {
                 match accepted {
                     Ok((stream, peer)) => {
-                        let _ = stream.set_nodelay(true);
+                        if let Incoming::Tcp(tcp) = &stream { let _ = tcp.set_nodelay(true); }
                         let Ok(permit) = preauth_sem.clone().try_acquire_owned() else {
                             warn!(%peer, "Dropping connection: pre-auth limit reached");
                             drop(stream);
@@ -191,9 +209,9 @@ pub async fn serve_listener_with_policy(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+async fn handle_connection(
     conn_id: u64,
-    stream: S,
+    stream: Incoming,
     peer: SocketAddr,
     tls_cfg: Arc<TlsServerConfig>,
     cert_fp: [u8; 32],
@@ -326,8 +344,8 @@ async fn approve_local_access(peer: Option<IpAddr>, mode: SessionMode, policy: &
     .unwrap_or(default_allow)
 }
 
-struct Authenticated<S> {
-    tls: ServerTlsStream<S>,
+struct Authenticated {
+    tls: Stream,
     mode: SessionMode,
     lease: ViewerLease,
     video_decoders: VideoCapabilities,
@@ -335,8 +353,8 @@ struct Authenticated<S> {
     account_name: Option<String>,
 }
 #[allow(clippy::too_many_arguments)]
-async fn authenticate_stream<S: AsyncRead + AsyncWrite + Unpin>(
-    stream: S,
+async fn authenticate_stream(
+    stream: Incoming,
     peer_ip: IpAddr,
     tls_cfg: Arc<TlsServerConfig>,
     cert_fp: [u8; 32],
@@ -345,10 +363,12 @@ async fn authenticate_stream<S: AsyncRead + AsyncWrite + Unpin>(
     roster: watch::Sender<Roster>,
     conn_id: u64,
     policy: &ServerPolicy,
-) -> Result<Authenticated<S>, String> {
-    let mut tls = accept_tls(stream, tls_cfg)
-        .await
-        .map_err(|e| format!("TLS handshake failed: {e}"))?;
+) -> Result<Authenticated, String> {
+    let mut tls: Stream = match stream {
+        Incoming::Tcp(tcp) => Box::new(accept_tls(tcp, tls_cfg).await
+            .map_err(|e| format!("TLS handshake failed: {e}"))?),
+        Incoming::Quic(incoming) => quic::accept(incoming).await.map_err(|e| e.to_string())?,
+    };
 
     let hello_frame = read_frame_async(&mut tls)
         .await
@@ -630,10 +650,10 @@ impl OutboundQueues {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_authenticated_session<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+async fn run_authenticated_session(
     conn_id: u64,
     peer_str: &str,
-    tls: ServerTlsStream<S>,
+    tls: Stream,
     mode: &mut SessionMode,
     hub: &AgentHub,
     sas_enabled: bool,
