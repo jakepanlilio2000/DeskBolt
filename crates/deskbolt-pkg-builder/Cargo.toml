@@ -3,11 +3,13 @@ name = "deskbolt-pkg-builder"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
 
 [lints]
 workspace = true
 
 [dependencies]
+sha2 = "0.10"
 flate2 = "1"
 tar = { version = "0.4", default-features = false }
 toml = "1"
