@@ -17,11 +17,11 @@ PROTO = "crates/deskbolt-proto/src/"
 # A guide also tracks its own Markdown. Keep changes specific to each task.
 TOPICS = {
     "User-Guide": ["README.md", "crates/", "android/", "packaging/"],
-    "First-Connection": [VIEWER+"session.rs", HOST+"net.rs", HOST+"main.rs", PROTO+"auth.rs"],
+    "First-Connection": [VIEWER+"session.rs", VIEWER+"endpoint.rs", HOST+"net.rs", HOST+"main.rs", PROTO+"auth.rs"],
     "Installation-and-Updates": ["packaging/", ".github/workflows/version-and-release.yml"],
-    "Android-Guide": ["android/", VIEWER+"mobile_input.rs", HOST+"platform/android.rs"],
+    "Android-Guide": ["android/", VIEWER+"mobile_input.rs", HOST+"platform/android.rs", HOST+"android_settings.rs", VIEWER+"endpoint.rs"],
     "Host-Settings-and-Access": [HOST+"accounts.rs", HOST+"config.rs", HOST+"net.rs"],
-    "Address-Book-and-Connections": [VIEWER+"db.rs", VIEWER+"palette.rs", VIEWER+"net_tools.rs"],
+    "Address-Book-and-Connections": [VIEWER+"db.rs", VIEWER+"palette.rs", VIEWER+"net_tools.rs", VIEWER+"endpoint.rs"],
     "Desktop-Workspace": [VIEWER+f+".rs" for f in ("ui", "panes", "monitor_workspace", "quality_hud", "cursor")],
     "Clipboard-and-Files": [VIEWER+"editor.rs", VIEWER+"sftp_sync.rs", VIEWER+"typing.rs",
                             HOST+"files.rs", PROTO+"hash_tree.rs", PROTO+"partial_file.rs"],
