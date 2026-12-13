@@ -18,6 +18,7 @@ path = "src/main.rs"
 deskbolt-relay = { path = "../deskbolt-relay" }
 deskbolt-proto = { path = "../deskbolt-proto" }
 tokio = { workspace = true }
+futures-util = { version = "0.3", features = ["sink"] }
 tokio-rustls = { workspace = true }
 rustls = { workspace = true }
 eframe = { workspace = true }
@@ -46,7 +47,6 @@ dev-mcp = ["dep:rmcp", "dep:schemars", "dep:deskbolt-server"]
 [target.'cfg(not(target_os = "android"))'.dependencies]
 serialport = { workspace = true }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
-futures-util = { version = "0.3", features = ["sink"] }
 png = "0.18"
 deskbolt-server = { path = "../deskbolt-server", features = ["dev-mcp"], optional = true }
 rmcp = { version = "3.8.0", features = ["server", "macros", "transport-io"], optional = true }
