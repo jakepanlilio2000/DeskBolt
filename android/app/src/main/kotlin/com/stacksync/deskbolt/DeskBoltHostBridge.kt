@@ -35,7 +35,8 @@ object DeskBoltHostBridge {
     external fun nativeOnFrameRgba(rgba: ByteArray, width: Int, height: Int)
     external fun nativeOnClipboardText(text: String, html: String?)
     external fun nativeRegisterAccessibility(serviceObj: Any?)
-    external fun nativeStartHost(dataDir: String, password: String): Int
+    external fun nativeStartHost(dataDir: String, password: String, options: String, fingerprint: ByteArray): Int
+    external fun nativeHostStatus(): Int
     external fun nativeStopHost()
 }
 
@@ -52,6 +53,39 @@ class DeskBoltScreenShareService : Service() {
         }
     }
 
+    private val poll = object : Runnable {
+        override fun run() {
+            val count = DeskBoltHostBridge.nativeHostStatus()
+            if (count == -2) {
+                Sharing.message = "Listener stopped. Check the network address and try a different port."
+                stopSelf()
+                return
+            }
+            Sharing.viewers = count
+            main.postDelayed(this, 750)
+        }
+    }
+
+    private fun startListener(options: HostOptions, password: String) {
+        val fingerprint = ByteArray(32)
+        // Serialize startup and stop so leaving during password hashing cannot orphan a listener.
+        worker.execute {
+            val started = runCatching {
+                DeskBoltHostBridge.nativeStartHost(filesDir.absolutePath, password, options.encode(), fingerprint) == 0
+            }.getOrDefault(false)
+            main.post {
+                if (projection == null) return@post
+                if (!started) {
+                    Sharing.message = "Sharing could not start. Check your settings and try again."
+                    stopSelf()
+                    return@post
+                }
+                Sharing.fingerprint = fingerprint.joinToString(":") { "%02X".format(it) }
+                poll.run()
+            }
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -60,12 +94,20 @@ class DeskBoltScreenShareService : Service() {
             return START_NOT_STICKY
         }
         if (projection != null) return START_NOT_STICKY
+        val options = Sharing.options ?: run {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         ensureNotificationChannel()
         val stop = PendingIntent.getService(this, 0,
             Intent(this, DeskBoltScreenShareService::class.java).setAction(STOP_SHARING),
             PendingIntent.FLAG_IMMUTABLE)
         val notif = Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setSmallIcon(R.drawable.deskbolt)
+            .setOngoing(true)
+            .setContentIntent(PendingIntent.getActivity(this, 1,
+                Intent(this, HostActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
+                PendingIntent.FLAG_IMMUTABLE))
             .setContentTitle("DeskBolt is sharing your screen")
             .addAction(Notification.Action.Builder(null, "Stop Sharing", stop).build())
             .build()
@@ -79,6 +121,7 @@ class DeskBoltScreenShareService : Service() {
             intent?.getParcelableExtra("data")
         }
         val pw = intent?.getStringExtra("password") ?: ""
+        intent?.removeExtra("password")
 
         if (resultCode != Activity.RESULT_OK || data == null || pw.isEmpty()) {
             stopSelf()
@@ -106,12 +149,10 @@ class DeskBoltScreenShareService : Service() {
                 null,
                 null
             )
-            if (display == null || DeskBoltHostBridge.nativeStartHost(filesDir.absolutePath, pw) != 0) {
-                stopSelf()
-            }
-        } catch (_: IllegalStateException) {
-            stopSelf()
-        } catch (_: SecurityException) {
+            checkNotNull(display)
+            startListener(options, pw)
+        } catch (_: RuntimeException) {
+            Sharing.message = "Screen capture was unavailable. Start sharing again and approve the request."
             stopSelf()
         }
         return START_NOT_STICKY
@@ -170,13 +211,16 @@ class DeskBoltScreenShareService : Service() {
     }
 
     override fun onDestroy() {
-        DeskBoltHostBridge.nativeStopHost()
+        main.removeCallbacks(poll)
+        worker.execute { DeskBoltHostBridge.nativeStopHost() }
+        Sharing.reset()
         DeskBoltHostBridge.captureWidth = 0
         DeskBoltHostBridge.captureHeight = 0
         display?.release()
         reader?.close()
         projection?.unregisterCallback(projectionCallback)
         projection?.stop()
+        projection = null
         super.onDestroy()
     }
 
@@ -187,6 +231,7 @@ class DeskBoltScreenShareService : Service() {
     }
 
     companion object {
+        private val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
         private const val CHANNEL_ID = "deskbolt_host"
         private const val STOP_SHARING = "com.stacksync.deskbolt.STOP_SHARING"
     }

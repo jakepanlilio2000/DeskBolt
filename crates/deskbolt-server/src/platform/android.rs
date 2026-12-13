@@ -36,6 +36,42 @@ static ACCESSIBILITY_TARGET: OnceLock<Mutex<Option<(JavaVM, Global<JObject<'stat
     OnceLock::new();
 static HOST_STOP: Mutex<Option<watch::Sender<bool>>> = Mutex::new(None);
 static HOST_RUNNING: AtomicBool = AtomicBool::new(false);
+static LISTENING: AtomicBool = AtomicBool::new(false);
+static VIEWERS: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn listener_ready() {
+    LISTENING.store(true, Ordering::SeqCst);
+}
+
+pub(crate) struct Viewer;
+
+impl Viewer {
+    pub(crate) fn connected() -> Self {
+        VIEWERS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        VIEWERS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_stacksync_deskbolt_DeskBoltHostBridge_nativeHostStatus(
+    _env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+) -> jint {
+    if LISTENING.load(Ordering::SeqCst) {
+        VIEWERS.load(Ordering::SeqCst) as jint
+    } else if HOST_RUNNING.load(Ordering::SeqCst) {
+        -1 // starting
+    } else {
+        -2 // stopped
+    }
+}
+
 static CLIPBOARD_BUS: Mutex<Option<broadcast::Sender<Arc<IpcMsg>>>> = Mutex::new(None);
 static CLIPBOARD_LIMIT: AtomicUsize = AtomicUsize::new(DEFAULT_CLIPBOARD_MAX_BYTES);
 static CLIPBOARD_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -369,8 +405,10 @@ pub extern "system" fn Java_com_stacksync_deskbolt_DeskBoltHostBridge_nativeStar
     _class: JClass<'caller>,
     data_dir_j: JString<'caller>,
     password_j: JString<'caller>,
+    options_j: JString<'caller>,
+    fingerprint: JByteArray<'caller>,
 ) -> jint {
-    let outcome = unowned_env.with_env(|_env| -> Result<jint, jni::errors::Error> {
+    let outcome = unowned_env.with_env(|env| -> Result<jint, jni::errors::Error> {
         let data_dir_str: String = data_dir_j.to_string();
         let password_str: String = password_j.to_string();
         let _ = ANDROID_DATA_DIR.set(PathBuf::from(&data_dir_str));
@@ -381,9 +419,12 @@ pub extern "system" fn Java_com_stacksync_deskbolt_DeskBoltHostBridge_nativeStar
         let dir = android_data_dir();
         let prepare = (|| {
             let mut cfg = ServerConfig::load_or_default(&dir)?;
+            crate::android_settings::apply(&mut cfg, &options_j.to_string())?;
             cfg.set_password_bytes(password_str.as_bytes())?;
-            cfg.save(&dir)?;
             let identity = load_or_generate_identity(&cfg, false)?;
+            let digest = deskbolt_proto::sha256_fingerprint(&identity.cert_der);
+            fingerprint.set_region(env, 0, &digest.map(|b| b as i8))
+                .map_err(|e| e.to_string())?;
             Ok::<_, String>((cfg, identity))
         })();
         let (cfg, identity) = match prepare {
@@ -439,6 +480,7 @@ pub extern "system" fn Java_com_stacksync_deskbolt_DeskBoltHostBridge_nativeStar
                 {
                     warn!("Screen sharing stopped: {error}");
                 }
+                LISTENING.store(false, Ordering::SeqCst);
                 let _ = shutdown_tx.send(true);
                 *CLIPBOARD_BUS.lock().unwrap() = None;
                 let _ = agent_task.await;

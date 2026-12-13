@@ -188,6 +188,8 @@ pub async fn serve_listener_with_policy(
     } else {
         None
     };
+    #[cfg(target_os = "android")]
+    crate::platform::android::listener_ready();
     let limiter = Arc::new(Mutex::new(match policy.lockout_threshold {
         Some(t) => IpRateLimiter::with_limits(t, policy.ban_duration_secs),
         None => IpRateLimiter::new(),
@@ -330,6 +332,8 @@ async fn handle_connection(
 
     #[cfg(target_os = "windows")]
     let _viewer = crate::host_window::Activity::viewer();
+    #[cfg(target_os = "android")]
+    let _viewer = crate::platform::android::Viewer::connected();
     info!(%peer, ?mode, "Viewer authenticated");
     log_audit_event(
         policy.audit_log_path.as_deref(),

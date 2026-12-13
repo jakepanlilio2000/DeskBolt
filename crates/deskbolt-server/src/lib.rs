@@ -8,6 +8,8 @@ mod win32_util;
 pub mod agent;
 mod audit;
 mod accounts;
+#[cfg(any(test, target_os = "android"))]
+mod android_settings;
 pub mod config;
 mod display_modes;
 mod privacy;

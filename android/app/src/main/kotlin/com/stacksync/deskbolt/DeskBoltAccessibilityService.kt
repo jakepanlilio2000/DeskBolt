@@ -18,7 +18,7 @@ class DeskBoltAccessibilityService : AccessibilityService() {
     private val clipboard by lazy { getSystemService(ClipboardManager::class.java) }
     private var lastClipboard: Pair<String, String?>? = null
     private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
-        if (DeskBoltHostBridge.captureWidth == 0) return@OnPrimaryClipChangedListener
+        if (Sharing.viewers < 1 || Sharing.options?.clipboard != true) return@OnPrimaryClipChangedListener
         val clip = clipboard.primaryClip ?: return@OnPrimaryClipChangedListener
         if (clip.itemCount != 1 ||
             (Build.VERSION.SDK_INT >= 24 &&
@@ -192,7 +192,7 @@ class DeskBoltAccessibilityService : AccessibilityService() {
 
     fun onRemoteClipboard(kind: Int, value: String) {
         main.post {
-            if (DeskBoltHostBridge.captureWidth == 0) return@post
+            if (Sharing.viewers < 1 || Sharing.options?.clipboard != true) return@post
             when (kind) {
                 0 -> {
                     lastClipboard = value to null
