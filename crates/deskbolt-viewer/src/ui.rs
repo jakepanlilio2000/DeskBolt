@@ -47,6 +47,9 @@ pub struct DeskBoltViewerApp {
     focus_search: bool,
     show_quick_connect: bool,
     lan: Option<deskbolt_proto::discovery::Browser>,
+    support: bool,
+    invitation: String,
+    support_pin: String,
     quick_host: String,
     quick_port: String,
     quick_mode: SessionMode,
@@ -220,6 +223,9 @@ impl DeskBoltViewerApp {
             focus_search: false,
             show_quick_connect: false,
             lan: None,
+            support: false,
+            invitation: String::new(),
+            support_pin: String::new(),
             quick_host: String::new(),
             quick_port: "4899".into(),
             quick_mode: settings.default_mode,
@@ -279,7 +285,11 @@ impl DeskBoltViewerApp {
             .unwrap_or_default();
     }
 
-    pub(crate) fn launch_connection(&mut self, ctx: &Context, mut target: ConnectTarget) {
+    pub(crate) fn launch_connection(&mut self, ctx: &Context, target: ConnectTarget) {
+        self.launch_routed(ctx, target, crate::session::Route::Direct);
+    }
+
+    fn launch_routed(&mut self, ctx: &Context, mut target: ConnectTarget, route: crate::session::Route) {
         let id = self.next_session_id;
         self.next_session_id += 1;
         if let Some(hid) = target.host_id
@@ -292,7 +302,10 @@ impl DeskBoltViewerApp {
         let ctx_clone = ctx.clone();
         let repaint = Arc::new(move || ctx_clone.request_repaint());
         let host_id = target.host_id;
-        let mut sess = ViewerSession::start(id, target, &self.runtime, repaint);
+        let mut sess = match route {
+            crate::session::Route::Direct => ViewerSession::start(id, target, &self.runtime, repaint),
+            route => ViewerSession::start_routed(id, target, &self.runtime, repaint, route),
+        };
         sess.system_audio_controls.volume.store(self.settings.system_audio_volume, std::sync::atomic::Ordering::Relaxed);
         sess.system_audio_controls.muted.store(self.settings.system_audio_muted, std::sync::atomic::Ordering::Relaxed);
         if self.settings.system_audio_default && sess.mode != SessionMode::FileTransfer {
@@ -704,7 +717,12 @@ impl eframe::App for DeskBoltViewerApp {
                                 }
                             });
                         }
-                        ui.label("Quick Connect:");
+                        if ui.checkbox(&mut self.support, "Quick Support").changed() {
+                            self.quick_port = if self.support { "4900" } else { "4899" }.into();
+                            self.invitation.clear();
+                            self.support_pin.clear();
+                        }
+                        ui.label(if self.support { "Relay" } else { "Quick Connect:" });
                         let host_resp = ui.add(
                             egui::TextEdit::singleline(&mut self.quick_host)
                                 .hint_text("Host, IP or quic://host")
@@ -723,6 +741,20 @@ impl eframe::App for DeskBoltViewerApp {
                         if (ui.button("Connect").clicked() || enter_connect) && !self.quick_host.trim().is_empty() {
                             let port = self.quick_port.trim().parse::<u16>().unwrap_or(4899).max(1);
                             let h = self.quick_host.trim().to_string();
+                            if self.support {
+                                if !self.support_pin.is_ascii() || deskbolt_proto::parse_fingerprint(&self.support_pin).is_err() {
+                                    self.status_line = "Enter the fingerprint displayed by the host.".into();
+                                    return;
+                                }
+                                let code = std::mem::take(&mut self.invitation);
+                                let pin = std::mem::take(&mut self.support_pin);
+                                self.launch_routed(&ctx, ConnectTarget {
+                                    host_id: None, title: "Quick Support".into(), host: h, port,
+                                    mode: self.quick_mode, quality: self.settings.default_quality,
+                                    pinned_fingerprint: Some(pin),
+                                }, crate::session::Route::Support(code));
+                                return;
+                            }
                             let pin = self
                                 .db
                                 .find_pinned_by_endpoint(&h, port)
@@ -747,6 +779,14 @@ impl eframe::App for DeskBoltViewerApp {
                             );
                         }
                     });
+                    if self.support {
+                        ui.horizontal(|ui| {
+                            ui.label("Session code");
+                            ui.add(egui::TextEdit::singleline(&mut self.invitation).password(true));
+                            ui.label("Host fingerprint");
+                            ui.text_edit_singleline(&mut self.support_pin);
+                        });
+                    }
                 }
                 ui.add_space(2.0);
             });

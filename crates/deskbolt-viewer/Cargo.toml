@@ -15,6 +15,7 @@ name = "deskbolt-viewer"
 path = "src/main.rs"
 
 [dependencies]
+deskbolt-relay = { path = "../deskbolt-relay" }
 deskbolt-proto = { path = "../deskbolt-proto" }
 tokio = { workspace = true }
 tokio-rustls = { workspace = true }

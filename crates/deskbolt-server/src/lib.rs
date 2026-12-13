@@ -85,6 +85,9 @@ pub fn cli_main() -> i32 {
         "--regen-cert" => report_result(regen_cert()),
         "--settings" => run_settings_cli(),
         "--agent" => run_agent_cli(&args),
+        "--call-home" if args.len() == 4 && args[2] == "--session-code" => {
+            report_result(run_foreground(Some((args[1].clone(), args[3].clone()))))
+        }
         "--console" => report_result(run_inprocess_server_mode()),
         "--help" | "-h" => {
             print_usage();
@@ -156,10 +159,18 @@ fn regen_cert() -> Result<(), String> {
 
 /// Runs the TLS 1.3 TCP server alongside an in-process capture & input agent.
 pub fn run_inprocess_server_mode() -> Result<(), String> {
+    run_foreground(None)
+}
+
+fn run_foreground(invitation: Option<(String, String)>) -> Result<(), String> {
     startup_permission_check();
     let data_dir = default_data_dir();
     let cfg = ServerConfig::load_or_default(&data_dir)?;
     let identity = load_or_generate_identity(&cfg, false)?;
+    if invitation.is_some() {
+        println!("Quick Support is waiting for a single connection. Press Ctrl+C to cancel.\nHost fingerprint: {}",
+            format_fingerprint(&identity.fingerprint));
+    } else {
     println!(
         "DeskBolt Host v{} starting on {}:{}\nTLS SHA-256 Fingerprint: {}",
         env!("CARGO_PKG_VERSION"),
@@ -168,6 +179,7 @@ pub fn run_inprocess_server_mode() -> Result<(), String> {
         format_fingerprint(&identity.fingerprint)
     );
 
+    }
     let show_tray = cfg.show_tray_icon;
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -208,15 +220,14 @@ pub fn run_inprocess_server_mode() -> Result<(), String> {
             let _ = ctrl_c_shutdown.send(true);
         });
 
-        let res = run_tcp_server(
-            cfg,
-            identity.cert_der,
-            identity.key_der,
-            hub,
-            false,
-            shutdown_rx,
-        )
-        .await;
+        let res = match invitation {
+            Some((address, code)) => net::support_session(
+                cfg, identity, hub, shutdown_rx, &address, &code,
+            ).await,
+            None => run_tcp_server(
+                cfg, identity.cert_der, identity.key_der, hub, false, shutdown_rx,
+            ).await,
+        };
         let _ = shutdown_tx.send(true);
         let _ = agent_task.await;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -250,6 +261,7 @@ fn print_usage() {
          \tdeskbolt-server --uninstall                Stop and remove system service\n\
          \tdeskbolt-server --set-password [options]   Configure password (--password-stdin | --password-env <var>, --port <port>)\n\
          \tdeskbolt-server --regen-cert               Regenerate host TLS identity certificate\n\
+         \tdeskbolt-server --call-home <relay:port> --session-code <code>   Start one attended support session\n\
          \tdeskbolt-server --console                  Run interactively in foreground console\n\
          \tdeskbolt-server --service                  Run under OS service manager",
         env!("CARGO_PKG_VERSION")

@@ -14,7 +14,12 @@ crate-type = ["cdylib", "rlib"]
 name = "deskbolt-server"
 path = "src/main.rs"
 
+[[bin]]
+name = "deskbolt-support"
+path = "src/support.rs"
+
 [dependencies]
+deskbolt-relay = { path = "../deskbolt-relay" }
 deskbolt-proto = { path = "../deskbolt-proto" }
 tokio = { workspace = true }
 ring = { workspace = true }

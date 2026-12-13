@@ -396,12 +396,29 @@ pub struct ViewerSession {
     pub power_status: String,
 }
 
+#[derive(Clone, Default)]
+pub(crate) enum Route {
+    #[default]
+    Direct,
+    Support(String),
+}
+
 impl ViewerSession {
     pub fn start(
         id: u64,
         target: ConnectTarget,
         runtime: &tokio::runtime::Handle,
         repaint_fn: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        Self::start_routed(id, target, runtime, repaint_fn, Route::Direct)
+    }
+
+    pub(crate) fn start_routed(
+        id: u64,
+        target: ConnectTarget,
+        runtime: &tokio::runtime::Handle,
+        repaint_fn: Arc<dyn Fn() + Send + Sync>,
+        route: Route,
     ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel(256);
         let (ev_tx, ev_rx) = std::sync::mpsc::channel();
@@ -426,7 +443,7 @@ impl ViewerSession {
         let system_audio = system_audio_controls.clone();
 
         runtime.spawn(async move {
-            run_session_task(target_c, cmd_rx, ev_tx_c, lf, (frame_seq, task_stats), (vc_c, system_audio), rp).await;
+            run_session_task((target_c, route), cmd_rx, ev_tx_c, lf, (frame_seq, task_stats), (vc_c, system_audio), rp).await;
         });
 
         Self {
@@ -891,8 +908,16 @@ impl UiNotifier {
 }
 
 async fn open_session(
-    host: &str, port: u16, verifier: Arc<TofuServerCertVerifier>,
+    host: &str, port: u16, route: &Route, verifier: Arc<TofuServerCertVerifier>,
 ) -> Result<(deskbolt_proto::quic::Stream, [u8; 32]), String> {
+    if let Route::Support(code) = route {
+        let key = deskbolt_relay::operator_key().map_err(|e| e.to_string())?;
+        let tcp = deskbolt_relay::join(&format!("{host}:{port}"), code, false, &key)
+            .await.map_err(|e| e.to_string())?;
+        let (tls, pin) = tokio::time::timeout(Duration::from_secs(5), connect_tls(tcp, host, verifier))
+            .await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+        return Ok((Box::new(tls), pin));
+    }
     tokio::time::timeout(Duration::from_secs(5), async {
         if let Some(name) = host.strip_prefix("quic://") {
             let addr = tokio::net::lookup_host((name, port)).await.map_err(|e| e.to_string())?
@@ -919,7 +944,7 @@ fn reboot_backoff_is_bounded_and_expires() {
 }
 
 async fn run_session_task(
-    target: ConnectTarget,
+    (target, route): (ConnectTarget, Route),
     mut cmd_rx: mpsc::Receiver<SessionCommand>,
     ev_tx: std::sync::mpsc::Sender<SessionUiEvent>,
     surfaces: VideoSurfaces,
@@ -993,7 +1018,16 @@ async fn run_session_task(
         };
         let verifier = Arc::new(TofuServerCertVerifier::new(policy));
 
-        match open_session(&host, port, verifier.clone()).await {
+        let opened = if matches!(route, Route::Support(_)) {
+            tokio::select! {
+                result = open_session(&host, port, &route, verifier.clone()) => result,
+                _ = cmd_rx.recv() => {
+                    notify(SessionUiEvent::PhaseChanged(ConnectionPhase::Disconnected("Cancelled.".into())));
+                    return;
+                }
+            }
+        } else { open_session(&host, port, &route, verifier.clone()).await };
+        match opened {
             Ok((stream, observed_fp)) => {
                 if expected_pin.is_some() {
                     break (stream, observed_fp);
@@ -1221,6 +1255,10 @@ async fn run_session_task(
                 } else {
                     reason
                 };
+                if matches!(route, Route::Support(_)) {
+                    notify(SessionUiEvent::PhaseChanged(ConnectionPhase::Disconnected(err_text)));
+                    return;
+                }
                 auth_error = Some(err_text.clone());
                 notify(SessionUiEvent::PhaseChanged(ConnectionPhase::PasswordPrompt {
                     error: Some(err_text),
@@ -1230,7 +1268,7 @@ async fn run_session_task(
                     return;
                 };
                 let v2 = Arc::new(TofuServerCertVerifier::new(TofuPinPolicy::ExpectPinned(pin)));
-                match open_session(&host, port, v2).await {
+                match open_session(&host, port, &route, v2).await {
                     Ok(pair) => tls_stream = pair,
                     Err(e) => {
                         notify(SessionUiEvent::PhaseChanged(ConnectionPhase::Disconnected(
@@ -1920,7 +1958,7 @@ async fn run_session_task(
                                 if let PowerMsg::PowerAck { accepted, .. } = &pmsg
                                     && pending_power.pop_front() == Some(true)
                                 {
-                                    reboot = *accepted;
+                                    reboot = *accepted && !matches!(route, Route::Support(_));
                                 }
                                 notify(SessionUiEvent::Power(pmsg));
                             }

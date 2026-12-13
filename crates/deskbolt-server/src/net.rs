@@ -39,16 +39,8 @@ const DEFAULT_PREAUTH_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_PREAUTH_CONNS: usize = 32;
 const MAX_VIDEO_QUEUE: usize = 2;
 
-/// Runs the TLS 1.3 TCP listener (`port`, default `4899`) with auth, rate limiting, and session mux.
-pub async fn run_tcp_server(
-    cfg: ServerConfig,
-    cert_der: Vec<u8>,
-    key_der: Vec<u8>,
-    hub: AgentHub,
-    sas_enabled: bool,
-    shutdown_rx: watch::Receiver<bool>,
-) -> Result<(), String> {
-    let mut policy = ServerPolicy::from_config(&cfg);
+fn access_config(cfg: &ServerConfig) -> Result<(ServerPolicy, StoredCredential), String> {
+    let mut policy = ServerPolicy::from_config(cfg);
     policy.accounts = Arc::new(crate::accounts::Directory::load(&cfg.users, &cfg.authorized_keys_path)?);
     let cred = if policy.accounts.is_empty() {
         cfg.load_credential()?
@@ -59,6 +51,46 @@ pub async fn run_tcp_server(
             m_kib: ARGON2_M_KIB, t_cost: ARGON2_T_COST, p_cost: ARGON2_P_COST,
         }
     };
+    Ok((policy, cred))
+}
+
+pub(crate) async fn support_session(
+    cfg: ServerConfig, identity: deskbolt_proto::GeneratedIdentity, hub: AgentHub,
+    mut shutdown: watch::Receiver<bool>, address: &str, code: &str,
+) -> Result<(), String> {
+    // A forwarding endpoint cannot attest the viewer's original IP address.
+    if !cfg.ip_allowlist.is_empty() || !cfg.ip_blocklist.is_empty() {
+        return Err("Support through a relay cannot verify source IP rules.".into());
+    }
+    let (mut policy, cred) = access_config(&cfg)?;
+    policy.confirm_connect = true;
+    policy.confirm_default_allow = false;
+    let key = deskbolt_relay::operator_key().map_err(|e| e.to_string())?;
+    let stream = tokio::select! {
+        _ = shutdown.changed() => return Ok(()),
+        result = deskbolt_relay::join(address, code, true, &key) => result.map_err(|e| e.to_string())?,
+    };
+    let peer = stream.peer_addr().map_err(|e| e.to_string())?;
+    let tls = build_server_config(identity.cert_der, identity.key_der).map_err(|e| e.to_string())?;
+    let (roster, _) = watch::channel(Roster::new(true));
+    let (chat, _) = broadcast::channel(64);
+    let permit = Arc::new(Semaphore::new(1)).acquire_owned().await.map_err(|e| e.to_string())?;
+    let timeout = Duration::from_secs(60 + u64::from(policy.confirm_timeout_secs));
+    handle_connection(1, Incoming::Tcp(stream), peer, tls, identity.fingerprint,
+        Arc::new(cred), Arc::new(Mutex::new(IpRateLimiter::new())), hub, false, roster,
+        Arc::new(policy), chat, timeout, permit, shutdown).await
+}
+
+/// Runs the TLS 1.3 TCP listener (`port`, default `4899`) with auth, rate limiting, and session mux.
+pub async fn run_tcp_server(
+    cfg: ServerConfig,
+    cert_der: Vec<u8>,
+    key_der: Vec<u8>,
+    hub: AgentHub,
+    sas_enabled: bool,
+    shutdown_rx: watch::Receiver<bool>,
+) -> Result<(), String> {
+    let (policy, cred) = access_config(&cfg)?;
     let bind_target = format!("{}:{}", cfg.bind_addr, cfg.port);
     let listener = TcpListener::bind(&bind_target)
         .await
