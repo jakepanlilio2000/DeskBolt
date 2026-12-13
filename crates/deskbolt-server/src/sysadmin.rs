@@ -37,6 +37,30 @@ impl SysAdminHandler {
         Self { sys, disks }
     }
 
+    pub fn health(&mut self) -> SysAdminMsg {
+        self.sys.refresh_cpu_usage();
+        self.sys.refresh_memory();
+        self.disks.refresh(true);
+        let mut total = 0u64;
+        let mut used = 0u64;
+        for disk in self.disks.list().iter().filter(|d| !d.is_removable()) {
+            total = total.saturating_add(disk.total_space());
+            used = used.saturating_add(disk.total_space().saturating_sub(disk.available_space()));
+        }
+        SysAdminMsg::HealthResp(deskbolt_proto::HostHealth {
+            architecture: System::cpu_arch(),
+            cpu_model: self.sys.cpus().first().map(|c| c.brand().to_owned()).unwrap_or_default(),
+            logical_cpus: self.sys.cpus().len() as u32,
+            physical_cores: System::physical_core_count().map(|n| n as u32),
+            uptime_secs: System::uptime(),
+            cpu_usage_pct: self.sys.global_cpu_usage(),
+            total_mem_bytes: self.sys.total_memory(),
+            used_mem_bytes: self.sys.used_memory(),
+            total_disk_bytes: total,
+            used_disk_bytes: used,
+        })
+    }
+
     pub fn snapshot(&mut self) -> SysAdminMsg {
         self.sys.refresh_cpu_usage();
         self.sys.refresh_memory();

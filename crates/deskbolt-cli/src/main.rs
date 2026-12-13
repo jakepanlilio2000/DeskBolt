@@ -8,6 +8,7 @@ use std::{
 };
 
 const HELP: &str = "DeskBolt CLI
+  deskbolt-cli inspect --json <saved-host>
   deskbolt-cli snapshot --json <saved-host>
 
 Use a saved name or UUID and supply the password on standard input.
@@ -17,11 +18,15 @@ Set DESKBOLT_PHONEBOOK to select another address book.";
 enum Action {
     Help,
     Snapshot(String),
+    Inspect(String),
 }
 
 fn parse(args: &[String]) -> Result<Action, String> {
     match args {
         [flag] if matches!(flag.as_str(), "-h" | "--help") => Ok(Action::Help),
+        [cmd, json, host] if cmd == "inspect" && json == "--json" && !host.trim().is_empty() => {
+            Ok(Action::Inspect(host.clone()))
+        }
         [cmd, json, host] if cmd == "snapshot" && json == "--json" && !host.trim().is_empty() => {
             Ok(Action::Snapshot(host.clone()))
         }
@@ -61,15 +66,22 @@ async fn run() -> Result<(), String> {
         .unwrap_or_else(default_phonebook_path);
     match action {
         Action::Help => println!("{HELP}"),
-        Action::Snapshot(host) => {
-            let endpoint = client::Endpoint::load(&db, &host)?;
+        Action::Snapshot(ref host) | Action::Inspect(ref host) => {
+            let endpoint = client::Endpoint::load(&db, host)?;
             let mut session = client::Session::connect(
                 endpoint,
                 password()?,
                 deskbolt_proto::SessionMode::FullControl,
             )
             .await?;
-            println!("{}", json(&session.snapshot().await?)?);
+            if matches!(action, Action::Inspect(_)) {
+                println!(
+                    "{}",
+                    serde_json::to_string(&session.health().await?).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!("{}", json(&session.snapshot().await?)?);
+            }
         }
     }
     Ok(())

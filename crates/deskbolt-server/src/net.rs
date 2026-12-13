@@ -1458,6 +1458,9 @@ async fn dispatch_client_frame(
             }
             let msg: SysAdminMsg = unpack_message(&frame).map_err(|e| e.to_string())?;
             match msg {
+                SysAdminMsg::HealthReq => {
+                    let _ = sys_tx.send(sys_handler.health()).await;
+                }
                 SysAdminMsg::SystemSnapshotReq => {
                     let _ = sys_tx.send(sys_handler.snapshot()).await;
                 }
@@ -2675,6 +2678,16 @@ mod tests {
         let (mut fc_tls, fc_mode) =
             test_auth_connect(addr, id.fingerprint, b"AdminPass!1", SessionMode::FullControl).await;
         assert_eq!(fc_mode, SessionMode::FullControl);
+        let health = pack_message(ChannelId::SysAdmin, FLAG_NONE, &SysAdminMsg::HealthReq, None).unwrap();
+        write_frame_async(&mut fc_tls, health.channel, health.flags, &health.payload).await.unwrap();
+        let reply = read_frame_async(&mut fc_tls).await.unwrap().unwrap();
+        assert_eq!(reply.channel, ChannelId::SysAdmin);
+        let SysAdminMsg::HealthResp(stats) = unpack_message(&reply).unwrap() else {
+            panic!("expected aggregate measurements");
+        };
+        assert!(stats.used_disk_bytes <= stats.total_disk_bytes);
+        assert!(stats.used_mem_bytes <= stats.total_mem_bytes);
+
         let req2 = pack_message(
             ChannelId::SysAdmin,
             FLAG_NONE,

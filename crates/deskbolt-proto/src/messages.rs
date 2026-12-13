@@ -638,6 +638,21 @@ pub struct SystemSnapshot {
     pub services: Vec<ServiceStat>,
 }
 
+/// Aggregate measurements without process, service, or filesystem names.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostHealth {
+    pub architecture: String,
+    pub cpu_model: String,
+    pub logical_cpus: u32,
+    pub physical_cores: Option<u32>,
+    pub uptime_secs: u64,
+    pub cpu_usage_pct: f32,
+    pub total_mem_bytes: u64,
+    pub used_mem_bytes: u64,
+    pub total_disk_bytes: u64,
+    pub used_disk_bytes: u64,
+}
+
 /// Channel `0x08` headless system monitoring, process/service actions, and broadcast commands.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SysAdminMsg {
@@ -665,6 +680,8 @@ pub enum SysAdminMsg {
         output: String,
         error: Option<String>,
     },
+    HealthReq,
+    HealthResp(HostHealth),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

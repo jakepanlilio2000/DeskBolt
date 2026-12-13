@@ -198,6 +198,14 @@ impl Session {
         .await
         .map_err(|_| "Host response timed out.".to_owned())?
     }
+    pub async fn health(&mut self) -> Result<proto::HostHealth, String> {
+        self.send(ChannelId::SysAdmin, &SysAdminMsg::HealthReq)
+            .await?;
+        match self.recv(ChannelId::SysAdmin).await? {
+            SysAdminMsg::HealthResp(stats) => Ok(stats),
+            _ => Err("Health report unavailable.".into()),
+        }
+    }
     pub async fn snapshot(&mut self) -> Result<SystemSnapshot, String> {
         self.send(ChannelId::SysAdmin, &SysAdminMsg::SystemSnapshotReq)
             .await?;

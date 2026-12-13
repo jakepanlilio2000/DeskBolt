@@ -54,7 +54,7 @@ pub use messages::{
     DeviceAction, DirtyTile, DiskStat, DriveEntry, FileEntry, FileTransferMsg, InputMsg, IpcMsg, KeyEvent,
     MAX_CLIPBOARD_BYTES, MonitorInfo, MouseBtn, MoveRect, PointerEvent,
     PowerAction, PowerMsg, ProcessStat, SerialParity, ServiceOp, ServiceStat, ServiceStateKind,
-    SessionMode, SpecialAction, SyncEntry, SysAdminMsg, SystemSnapshot, TerminalMsg, TransferDir,
+    SessionMode, SpecialAction, SyncEntry, HostHealth, SysAdminMsg, SystemSnapshot, TerminalMsg, TransferDir,
     TunnelMsg, VideoMsg, VideoQualityMode, valid_drop_filename,
 };
 pub use tls::{
