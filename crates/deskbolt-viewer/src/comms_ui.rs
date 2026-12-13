@@ -537,7 +537,7 @@ impl DeskBoltViewerApp {
                                     });
                                     egui::ComboBox::from_id_salt("jump-host").selected_text(label).show_ui(ui, |ui| {
                                         ui.selectable_value(&mut modal.jump_host_id, None, "Direct");
-                                        for host in self.hosts.iter().filter(|h| Some(h.id) != modal.id && h.protocol_type == HostProtocol::DeskBolt) {
+                                        for host in self.hosts.iter().filter(|h| Some(h.id) != modal.id && matches!(h.protocol_type, HostProtocol::DeskBolt | HostProtocol::Ssh)) {
                                             ui.selectable_value(&mut modal.jump_host_id, Some(host.id), &host.name);
                                         }
                                     });

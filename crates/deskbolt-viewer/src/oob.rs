@@ -599,7 +599,7 @@ pub fn spawn_oob_sol_terminal(
                             }
                         }
                         crate::terminal::DirectTerminalCmd::Close => break,
-                        crate::terminal::DirectTerminalCmd::Resize { .. } => {}
+                        crate::terminal::DirectTerminalCmd::Resize { .. } | crate::terminal::DirectTerminalCmd::OpenJump { .. } => {}
                     }
                 }
                 n_res = rd.read(&mut buf) => {

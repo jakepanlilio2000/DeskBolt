@@ -290,12 +290,17 @@ impl DeskBoltViewerApp {
         if let Some(id) = target.host_id {
             match self.db.jump_host(id) {
                 Ok(Some(jump)) => {
-                    let Some(session) = self.sessions.iter().find(|s| s.host_id == Some(jump)
-                        && matches!(s.phase, ConnectionPhase::Connected)) else {
+                    if let Some(session) = self.sessions.iter().find(|s| s.host_id == Some(jump)
+                        && matches!(s.phase, ConnectionPhase::Connected)) {
+                        route = crate::session::Route::Jump(session.cmd_tx.clone());
+                    } else if let Some(tx) = self.admin.direct_terminals.iter()
+                        .find(|s| !s.is_serial && s.host_id == Some(jump) && s.connected)
+                        .and_then(|s| s.cmd_tx.clone()) {
+                        route = crate::session::Route::Bastion(tx);
+                    } else {
                         self.status_line = format!("Connect to jump host #{jump} first.");
                         return;
-                    };
-                    route = crate::session::Route::Jump(session.cmd_tx.clone());
+                    }
                 }
                 Err(error) => { self.status_line = error; return; }
                 Ok(None) => {}

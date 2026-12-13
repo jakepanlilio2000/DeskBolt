@@ -202,6 +202,7 @@ pub enum DirectTerminalKind {
 }
 
 pub enum DirectTerminalCmd {
+    OpenJump { host: String, port: u16, stream: tokio::io::DuplexStream },
     Write(Vec<u8>),
     Resize { cols: u16, rows: u16 },
     Close,
@@ -463,11 +464,25 @@ pub fn spawn_direct_ssh_terminal(
             return;
         }
         notify(DirectTerminalEvent::Ready(fp));
-
+        let mut forwards = tokio::task::JoinSet::new();
+        let handle = Arc::new(handle);
         loop {
             tokio::select! {
-                Some(cmd) = cmd_rx.recv() => {
+                _ = forwards.join_next(), if !forwards.is_empty() => {}
+                cmd = cmd_rx.recv() => {
+                    let Some(cmd) = cmd else { break };
                     match cmd {
+                        DirectTerminalCmd::OpenJump { host, port, mut stream } => {
+                            if forwards.len() >= 16 { continue; }
+                            let handle = handle.clone();
+                            forwards.spawn(async move {
+                                let open = handle.channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0);
+                                if let Ok(Ok(channel)) = tokio::time::timeout(std::time::Duration::from_secs(8), open).await {
+                                    let mut remote = channel.into_stream();
+                                    let _ = tokio::io::copy_bidirectional(&mut stream, &mut remote).await;
+                                }
+                            });
+                        }
                         DirectTerminalCmd::Write(bytes) => {
                             if channel.data(bytes.as_slice()).await.is_err() {
                                 break;
@@ -616,7 +631,7 @@ pub fn spawn_local_serial_terminal(
                         let _ = sp.write_all(&bytes);
                         let _ = sp.flush();
                     }
-                    DirectTerminalCmd::Resize { .. } => {}
+                    DirectTerminalCmd::Resize { .. } | DirectTerminalCmd::OpenJump { .. } => {}
                     DirectTerminalCmd::Close => break,
                 }
             }

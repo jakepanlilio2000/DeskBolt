@@ -406,6 +406,7 @@ pub(crate) enum Route {
     Direct,
     Support(String),
     Jump(mpsc::Sender<SessionCommand>),
+    Bastion(mpsc::Sender<crate::terminal::DirectTerminalCmd>),
 }
 
 impl ViewerSession {
@@ -920,10 +921,18 @@ impl UiNotifier {
 async fn open_session(
     host: &str, port: u16, route: &Route, verifier: Arc<TofuServerCertVerifier>,
 ) -> Result<(deskbolt_proto::quic::Stream, [u8; 32]), String> {
-    if let Route::Jump(sender) = route {
+    if matches!(route, Route::Jump(_) | Route::Bastion(_)) {
         let (client, stream) = tokio::io::duplex(128 * 1024);
-        sender.try_send(SessionCommand::OpenJump { host: host.to_owned(), port, stream })
-            .map_err(|_| "Jump host is busy or disconnected.".to_owned())?;
+        let sent = match route {
+            Route::Jump(sender) => sender.try_send(SessionCommand::OpenJump {
+                host: host.to_owned(), port, stream,
+            }).is_ok(),
+            Route::Bastion(sender) => sender.try_send(crate::terminal::DirectTerminalCmd::OpenJump {
+                host: host.to_owned(), port, stream,
+            }).is_ok(),
+            _ => false,
+        };
+        if !sent { return Err("Jump host is busy or disconnected.".into()); }
         let (tls, pin) = tokio::time::timeout(Duration::from_secs(12), connect_tls(client, host, verifier))
             .await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
         return Ok((Box::new(tls), pin));

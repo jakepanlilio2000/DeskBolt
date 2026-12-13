@@ -856,7 +856,7 @@ impl PhonebookDb {
                 "SELECT protocol_type, jump_host_id FROM hosts WHERE id=?1", [id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             ).map_err(|_| "Jump host unavailable.".to_owned())?;
-            if kind != HostProtocol::DeskBolt as i64 { return Err("Choose a desktop jump host.".into()); }
+            if kind != HostProtocol::DeskBolt as i64 && kind != HostProtocol::Ssh as i64 { return Err("Choose a desktop or SSH jump host.".into()); }
             parent = next;
         }
         let name = input.name.trim();
@@ -1308,6 +1308,12 @@ mod tests {
             name: name.into(), host: name.into(), id, jump_host_id, port: 4899, ..Default::default()
         });
         let a = save("first", None, None).unwrap();
+        let bastion = db.upsert_host(&HostInput {
+            name: "Bastion".into(), host: "localhost".into(), protocol_type: HostProtocol::Ssh,
+            port: 22, ..Default::default()
+        }).unwrap();
+        let via_ssh = save("via-ssh", None, Some(bastion)).unwrap();
+        assert_eq!(db.jump_host(via_ssh).unwrap(), Some(bastion));
         let b = save("second", None, Some(a)).unwrap();
         let c = save("last", None, Some(b)).unwrap();
         assert_eq!(db.jump_host(c).unwrap(), Some(b));

@@ -40,7 +40,7 @@ The first connection shows the host certificate's SHA-256 fingerprint. Confirm i
 
 - **Nearby hosts** — Set `mdns = true` in the host's `config.toml`, restart it, and choose **Find nearby hosts** in Quick Connect. The list shows private IPv4 addresses and the host OS. Hover for the advertised fingerprint. Verify the actual fingerprint separately.
 - **QUIC** — Set `quic = true` on the host, allow UDP on its configured port, and enter `quic://hostname` in Quick Connect. Ordinary hostnames still use TCP.
-- **Jump host** — Choose a saved desktop connection under **Jump host** in connection properties. Connect each intermediate tab first and leave it open. The host must permit tunnels. Each destination has its own certificate and sign-in.
+- **Jump host** — Choose a saved desktop connection or SSH bastion under **Jump host** in connection properties. Connect each intermediate tab first and leave it open. The host must permit tunnels. Each destination has its own certificate and sign-in.
 - **Restart** — After a host accepts a restart, leave the tab open. The viewer retries with increasing delays. Select **Cancel** to stop or **Send wake packet** to use the wake settings, if configured.
 - **Browser view** — Start `deskbolt-viewer --web-gateway 127.0.0.1:8443`, connect to the host, then select **Share in browser**. The read-only view runs on the same machine. Keep the generated URL private. Select **Stop sharing** or disconnect to end the stream.
 
