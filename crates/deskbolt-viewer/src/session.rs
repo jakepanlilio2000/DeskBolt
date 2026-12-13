@@ -48,6 +48,7 @@ pub struct DecodedFrame {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionPhase {
     Connecting,
+    WaitingForReboot,
     TofuPrompt {
         fingerprint: String,
     },
@@ -889,6 +890,18 @@ impl UiNotifier {
     }
 }
 
+fn reboot_delay(attempt: u32) -> Option<Duration> {
+    (attempt < 16).then(|| Duration::from_secs((1u64 << attempt.min(5)).min(30)))
+}
+
+#[test]
+fn reboot_backoff_is_bounded_and_expires() {
+    let delays: Vec<_> = (0..17).filter_map(reboot_delay).map(|d| d.as_secs()).collect();
+    assert_eq!(&delays[..7], &[1, 2, 4, 8, 16, 30, 30]);
+    assert_eq!(delays.len(), 16);
+    assert_eq!(reboot_delay(u32::MAX), None);
+}
+
 async fn run_session_task(
     target: ConnectTarget,
     mut cmd_rx: mpsc::Receiver<SessionCommand>,
@@ -925,13 +938,45 @@ async fn run_session_task(
     let mut expected_pin = pinned_fp_str.as_deref().and_then(|s| parse_fingerprint(s).ok());
     let addr = format!("{host}:{port}");
 
+    let mut resume = None;
+    'connection: loop {
+    let surfaces = surfaces.clone();
+    let frame_seq = frame_seq.clone();
+    let video_stats = video_stats.clone();
+    let voice_controls = voice_controls.clone();
+    let system_audio_controls = system_audio_controls.clone();
+    let mut attempts = 0;
     // Step 1: Resolve/verify TLS 1.3 TOFU trust before sending any credentials
     let mut tls_stream = loop {
+        if resume.is_some() {
+            let Some(delay) = reboot_delay(attempts) else {
+                notify(SessionUiEvent::PhaseChanged(ConnectionPhase::Disconnected(
+                    "The host did not return after restarting.".into(),
+                )));
+                return;
+            };
+            attempts += 1;
+            let timer = tokio::time::sleep(delay);
+            tokio::pin!(timer);
+            loop {
+                tokio::select! {
+                    _ = &mut timer => break,
+                    cmd = cmd_rx.recv() => match cmd {
+                        None | Some(SessionCommand::Disconnect | SessionCommand::CancelConnect) => {
+                            notify(SessionUiEvent::PhaseChanged(ConnectionPhase::Disconnected("Cancelled.".into())));
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
         let tcp = match tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(&addr)).await {
             Ok(Ok(s)) => {
                 let _ = s.set_nodelay(true);
                 s
             }
+            _ if resume.is_some() => continue,
             Ok(Err(e)) => {
                 notify(SessionUiEvent::PhaseChanged(ConnectionPhase::Disconnected(
                     format!("Could not connect to {addr}: {e}"),
@@ -987,6 +1032,7 @@ async fn run_session_task(
                 if let (Some(exp), Some(obs)) = (expected_pin, verifier.observed_fingerprint())
                     && exp != obs
                 {
+                    resume = None;
                     let exp_hex = format_fingerprint(&exp);
                     let obs_hex = format_fingerprint(&obs);
                     notify(SessionUiEvent::PhaseChanged(ConnectionPhase::TofuMismatch {
@@ -1023,7 +1069,7 @@ async fn run_session_task(
 
     // Step 2: Challenge-response auth (supports retry on wrong password by reconnecting if server closed)
     let mut auth_error: Option<String> = None;
-    let mut tls = loop {
+    let (mut tls, login) = loop {
         let (mut stream, cert_fp) = tls_stream;
         let Ok(c_nonce) = random_bytes::<NONCE_LEN>() else {
             notify(SessionUiEvent::PhaseChanged(ConnectionPhase::Disconnected(
@@ -1086,29 +1132,34 @@ async fn run_session_task(
             }
         };
 
-        notify(SessionUiEvent::PhaseChanged(ConnectionPhase::PasswordPrompt {
-            error: auth_error.take(),
-        }));
-        let Some(password) = wait_password(&mut cmd_rx).await else {
-            notify(SessionUiEvent::PhaseChanged(ConnectionPhase::Disconnected(
-                "Connection cancelled.".into(),
-            )));
-            return;
-        };
-
-        let auth_key = match derive_auth_key(
-            password.as_bytes(),
-            &challenge.1,
-            challenge.2,
-            challenge.3,
-            challenge.4,
-        ) {
-            Ok(k) => k,
-            Err(e) => {
+        let params = (challenge.1, challenge.2, challenge.3, challenge.4);
+        let auth_key = if let Some((_, key)) = resume.take().filter(|(old, _)| *old == params) {
+            key
+        } else {
+            notify(SessionUiEvent::PhaseChanged(ConnectionPhase::PasswordPrompt {
+                error: auth_error.take(),
+            }));
+            let Some(password) = wait_password(&mut cmd_rx).await else {
                 notify(SessionUiEvent::PhaseChanged(ConnectionPhase::Disconnected(
-                    format!("Key derivation error: {e}"),
+                    "Connection cancelled.".into(),
                 )));
                 return;
+            };
+
+            match derive_auth_key(
+                password.as_bytes(),
+                &challenge.1,
+                challenge.2,
+                challenge.3,
+                challenge.4,
+            ) {
+                Ok(k) => k,
+                Err(e) => {
+                    notify(SessionUiEvent::PhaseChanged(ConnectionPhase::Disconnected(
+                        format!("Key derivation error: {e}"),
+                    )));
+                    return;
+                }
             }
         };
         let c_proof = compute_client_proof(&auth_key, &c_nonce, &challenge.0, &cert_fp);
@@ -1158,7 +1209,7 @@ async fn run_session_task(
                     mode = granted_mode;
                     notify(SessionUiEvent::ModeUpdated(granted_mode));
                 }
-                break stream;
+                break (stream, (params, auth_key));
             }
             Ok(ControlMsg::AuthResult {
                 accepted: false,
@@ -1247,6 +1298,8 @@ async fn run_session_task(
     });
 
     let (mut reader, mut writer) = tokio::io::split(tls);
+    let mut pending_power = VecDeque::new();
+    let mut reboot = false;
     let mut frames = AsyncFrameReader::default();
     let mut ft_client = FileClientQueue::new();
     let mut hash_scan: Option<HashScan> = None;
@@ -1359,6 +1412,7 @@ async fn run_session_task(
             Some(cmd) = cmd_rx.recv() => {
                 match cmd {
                     SessionCommand::Disconnect => {
+                        reboot = false;
                         if let Ok(f) = pack_message(ChannelId::AuthControl, FLAG_URGENT, &ControlMsg::Disconnect { reason: "User disconnected".into() }, None) {
                             let _ = write_frame_async(&mut writer, f.channel, f.flags, &f.payload).await;
                         }
@@ -1542,6 +1596,10 @@ async fn run_session_task(
                         }
                     }
                     SessionCommand::Power(pmsg) => {
+                        if pending_power.len() >= 16 { continue; }
+                        pending_power.push_back(matches!(&pmsg, PowerMsg::PowerCommand {
+                            action: deskbolt_proto::PowerAction::Restart, ..
+                        }));
                         if let Ok(f) = pack_message(ChannelId::PowerControl, FLAG_URGENT, &pmsg, None)
                             && write_frame_async(&mut writer, f.channel, f.flags, &f.payload).await.is_err()
                         {
@@ -1662,6 +1720,7 @@ async fn run_session_task(
                     );
                 }
                 match frame_res {
+                    Ok(None) | Err(_) if reboot => break,
                     Ok(None) => {
                         notify(SessionUiEvent::PhaseChanged(ConnectionPhase::Disconnected("Host closed connection.".into())));
                         break;
@@ -1870,6 +1929,11 @@ async fn run_session_task(
                         }
                         ChannelId::PowerControl => {
                             if let Ok(pmsg) = unpack_message::<PowerMsg>(&frame) {
+                                if let PowerMsg::PowerAck { accepted, .. } = &pmsg
+                                    && pending_power.pop_front() == Some(true)
+                                {
+                                    reboot = *accepted;
+                                }
                                 notify(SessionUiEvent::Power(pmsg));
                             }
                         }
@@ -1891,6 +1955,13 @@ async fn run_session_task(
     }
     drop(vid_tx);
     let _ = dec_handle.join();
+    if reboot {
+        resume = Some(login);
+        notify(SessionUiEvent::PhaseChanged(ConnectionPhase::WaitingForReboot));
+        continue 'connection;
+    }
+    return;
+    }
 }
 
 type TunnelWriters = Arc<Mutex<HashMap<u32, mpsc::Sender<Vec<u8>>>>>;

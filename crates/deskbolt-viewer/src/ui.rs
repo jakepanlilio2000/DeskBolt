@@ -1955,6 +1955,23 @@ impl DeskBoltViewerApp {
                             }
                         }
                     }
+                    ConnectionPhase::WaitingForReboot => {
+                        ui.vertical_centered(|ui| {
+                            ui.label("Waiting for host reboot...");
+                            if ui.button("Cancel").clicked() {
+                                s.send_cmd(SessionCommand::CancelConnect);
+                            }
+                            if !self.admin.wol_mac.is_empty() && ui.button("Send wake packet").clicked() {
+                                let port = self.admin.wol_port.parse().unwrap_or(9);
+                                self.admin.wol_status = match crate::net_tools::send_wol_packet(
+                                    &self.admin.wol_mac, &self.admin.wol_broadcast, port,
+                                ) {
+                                    Ok(()) => "Wake packet sent.".into(),
+                                    Err(error) => error,
+                                };
+                            }
+                        });
+                    }
                     ConnectionPhase::Connecting => {
                         ui.centered_and_justified(|ui| {
                             ui.label(format!("Connecting to {}:{}...", s.host, s.port));
