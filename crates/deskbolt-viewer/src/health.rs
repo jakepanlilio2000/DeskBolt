@@ -1,6 +1,7 @@
 use crate::db::HostRow;
 use base64::prelude::*;
 use deskbolt_proto::{TofuPinPolicy, TofuServerCertVerifier, connect_tls, parse_fingerprint};
+use futures_util::{StreamExt, stream};
 use serde_json::Value;
 use std::{sync::Arc, time::Duration};
 use tokio::{
@@ -9,12 +10,27 @@ use tokio::{
 };
 
 const LIMIT: usize = 1024 * 1024;
-fn member(response: &Value) -> Result<&str, String> {
-    let path = response
-        .pointer("/Members/0/@odata.id")
-        .and_then(Value::as_str)
-        .ok_or("No system listed.")?;
-    resource(path, "/redfish/v1/Systems/")
+// Limit requests even when a controller returns an unexpectedly large inventory.
+const MAX_SYSTEMS: usize = 8;
+const MAX_SENSORS: usize = 96;
+
+fn links<'a>(list: &'a Value, prefix: &str, limit: usize) -> Vec<&'a str> {
+    let mut paths = Vec::new();
+    for entry in list.as_array().into_iter().flatten() {
+        if let Some(path) = entry
+            .get("@odata.id")
+            .and_then(Value::as_str)
+            .and_then(|p| resource(p, prefix).ok())
+            .map(|p| p.trim_end_matches('/'))
+            && !paths.contains(&path)
+        {
+            paths.push(path);
+            if paths.len() == limit {
+                break;
+            }
+        }
+    }
+    paths
 }
 fn resource<'a>(path: &'a str, prefix: &str) -> Result<&'a str, String> {
     let id = path
@@ -156,12 +172,40 @@ async fn get(row: &HostRow, path: &str) -> Result<Value, String> {
     }
     response(&bytes)
 }
-fn chassis(data: &Value) -> Option<&str> {
-    let path = data.pointer("/Links/Chassis/0/@odata.id")?.as_str()?;
-    resource(path, "/redfish/v1/Chassis/")
-        .ok()
-        .map(|s| s.trim_end_matches('/'))
+fn chassis(data: &Value) -> Vec<&str> {
+    links(&data["Links"]["Chassis"], "/redfish/v1/Chassis/", 4)
 }
+
+fn reading(sample: &Value, key: &str, unit: &str, label: &str) -> Option<String> {
+    let value = sample.get(key)?.as_f64()?;
+    let name = sample
+        .get("Name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty() && s.len() <= 96 && !s.chars().any(char::is_control))
+        .unwrap_or(label);
+    let health = match sample.pointer("/Status/Health").and_then(Value::as_str) {
+        Some("Warning") => " (warning)",
+        Some("Critical") => " (critical)",
+        _ => "",
+    };
+    Some(format!("{name}   {value} {unit}{health}"))
+}
+
+fn sensor(data: &Value) -> Option<String> {
+    let kind = data.get("ReadingType")?.as_str()?;
+    let unit = match (kind, data.get("ReadingUnits")?.as_str()?) {
+        ("Temperature", "Cel" | "C") => "°C",
+        ("Temperature", "[degF]") => "°F",
+        ("Rotational" | "Fan", "RPM" | "revolutions/min" | "1/min") => "RPM",
+        ("Percent" | "Rotational", "%") => "%",
+        ("Voltage", "V") => "V",
+        ("Power", "W") => "W",
+        ("Current", "A") => "A",
+        _ => return None,
+    };
+    reading(data, "Reading", unit, kind)
+}
+
 fn measurements(data: &Value) -> Vec<String> {
     let mut readings = Vec::new();
     for (group, key, default_unit, label) in [
@@ -173,16 +217,6 @@ fn measurements(data: &Value) -> Vec<String> {
             continue;
         };
         for sample in values.iter().take(128) {
-            let Some(value) = sample.get(key).and_then(Value::as_f64) else {
-                continue;
-            };
-            let name = sample
-                .get("Name")
-                .and_then(Value::as_str)
-                .filter(|s| {
-                    !s.trim().is_empty() && s.len() <= 96 && !s.chars().any(char::is_control)
-                })
-                .unwrap_or(label);
             let unit = if group == "Fans"
                 && sample.get("ReadingUnits").and_then(Value::as_str) == Some("Percent")
             {
@@ -190,45 +224,72 @@ fn measurements(data: &Value) -> Vec<String> {
             } else {
                 default_unit
             };
-            let health = match sample.pointer("/Status/Health").and_then(Value::as_str) {
-                Some("Warning") => " (warning)",
-                Some("Critical") => " (critical)",
-                _ => "",
-            };
-            readings.push(format!("{name}   {value} {unit}{health}"));
+            readings.extend(reading(sample, key, unit, label));
         }
     }
     readings
 }
+async fn optional(row: &HostRow, path: &str) -> Option<Value> {
+    tokio::time::timeout(Duration::from_secs(3), get(row, path))
+        .await
+        .ok()?
+        .ok()
+}
+
 async fn sensors(row: &HostRow, base: &str) -> Vec<String> {
+    let mut readings = Vec::new();
+    let collection = format!("{base}/Sensors");
     let thermal = format!("{base}/Thermal");
     let power = format!("{base}/Power");
-    let bounded = |path| tokio::time::timeout(Duration::from_secs(4), get(row, path));
-    let (a, b) = tokio::join!(bounded(&thermal), bounded(&power));
-    [a, b]
-        .into_iter()
-        .flatten()
-        .flatten()
-        .flat_map(|v| measurements(&v))
-        .collect()
+    let (modern, a, b) = tokio::join!(
+        optional(row, &collection),
+        optional(row, &thermal),
+        optional(row, &power)
+    );
+    for item in [a, b].into_iter().flatten() {
+        readings.extend(measurements(&item));
+    }
+    if let Some(list) = modern {
+        let paths = links(&list["Members"], &format!("{collection}/"), MAX_SENSORS);
+        let mut requests = stream::iter(paths.into_iter().map(str::to_owned).collect::<Vec<_>>())
+            .map(|path| async move { sensor(&optional(row, &path).await?) })
+            .buffered(4);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        while let Ok(Some(line)) = tokio::time::timeout_at(deadline, requests.next()).await {
+            if let Some(line) = line
+                && !readings.contains(&line)
+            {
+                readings.push(line);
+            }
+        }
+    }
+    readings
 }
 
 pub(crate) struct HealthWindow {
     title: String,
+    task: tokio::task::JoinHandle<()>,
     result: std::sync::mpsc::Receiver<Result<String, String>>,
     message: Option<String>,
 }
+impl Drop for HealthWindow {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 impl HealthWindow {
     pub fn start(ctx: &egui::Context, runtime: &tokio::runtime::Handle, host: HostRow) -> Self {
         let (tx, result) = std::sync::mpsc::channel();
         let title = host.name.clone();
         let repaint = ctx.clone();
-        runtime.spawn(async move {
+        let task = runtime.spawn(async move {
             let _ = tx.send(read(&host).await);
             repaint.request_repaint();
         });
         Self {
             title,
+            task,
             result,
             message: None,
         }
@@ -268,26 +329,58 @@ impl HealthWindow {
 }
 
 async fn read(row: &HostRow) -> Result<String, String> {
-    let data = tokio::time::timeout(Duration::from_secs(12), async {
-        let list = get(row, "/redfish/v1/Systems").await?;
-        let data = get(row, member(&list)?).await?;
-        Ok::<_, String>(data)
-    })
-    .await
-    .map_err(|_| "Hardware health timed out.")??;
-    let mut details = summary(&data)?;
-    let readings = if let Some(base) = chassis(&data) {
-        sensors(row, base).await
-    } else {
-        Vec::new()
-    };
-    if readings.is_empty() {
-        details.push_str("\nSensor readings unavailable.");
-    } else {
-        details.push_str("\n\n");
-        details.push_str(&readings.join("\n"));
+    let list = tokio::time::timeout(Duration::from_secs(6), get(row, "/redfish/v1/Systems"))
+        .await
+        .map_err(|_| "Hardware health timed out.")??;
+    let paths = links(&list["Members"], "/redfish/v1/Systems/", MAX_SYSTEMS);
+    if paths.is_empty() {
+        return Err("No system listed.".into());
     }
-    Ok(details)
+    let mut report = vec![];
+    let mut enclosures = vec![];
+    let mut systems = stream::iter(paths.into_iter().map(str::to_owned).collect::<Vec<_>>())
+        .map(|path| async move {
+            {
+                let data = optional(row, &path).await;
+                (path, data)
+            }
+        })
+        .buffered(3);
+    while let Some((path, data)) = systems.next().await {
+        let id = path.rsplit('/').next().unwrap_or_default();
+        let Some(data) = data else {
+            report.push(format!("System {id} is unavailable."));
+            continue;
+        };
+        report.push(format!(
+            "System {id}\n{}",
+            summary(&data).unwrap_or_else(|e| e)
+        ));
+        for base in chassis(&data) {
+            if enclosures.len() < 4 && !enclosures.iter().any(|s| s == base) {
+                enclosures.push(base.to_owned());
+            }
+        }
+    }
+    if enclosures.is_empty() {
+        report.push("Sensor readings unavailable.".into());
+    }
+    let mut groups = stream::iter(enclosures)
+        .map(|base| async move {
+            let lines = sensors(row, &base).await;
+            let id = base.rsplit('/').next().unwrap_or_default();
+            let details = if lines.is_empty() {
+                "Sensor readings unavailable.".into()
+            } else {
+                lines.join("\n")
+            };
+            format!("Chassis {id}\n{details}")
+        })
+        .buffered(2);
+    while let Some(group) = groups.next().await {
+        report.push(group);
+    }
+    Ok(report.join("\n\n"))
 }
 #[cfg(test)]
 mod tests {
@@ -297,7 +390,7 @@ mod tests {
         let root = |link: &str| serde_json::json!({"Links":{"Chassis":[{"@odata.id":link}]}});
         assert_eq!(
             chassis(&root("/redfish/v1/Chassis/A.1/")),
-            Some("/redfish/v1/Chassis/A.1")
+            ["/redfish/v1/Chassis/A.1"]
         );
         for link in [
             "https://other/",
@@ -306,7 +399,7 @@ mod tests {
             "/redfish/v1/Chassis/1//",
             "/redfish/v1/Chassis/1?x",
         ] {
-            assert!(chassis(&root(link)).is_none());
+            assert!(chassis(&root(link)).is_empty());
         }
         let data = serde_json::json!({"Temperatures":[{"ReadingCelsius":45.5,"Name":"CPU","Status":{"Health":"Warning"}},{"ReadingCelsius":null}],"Fans":[{"Reading":3500},{"Reading":30,"ReadingUnits":"Percent"}],"Voltages":[{"ReadingVolts":12.1,"Name":"bad\nlabel"}]});
         assert_eq!(
@@ -319,11 +412,62 @@ mod tests {
             ]
         );
     }
+    #[tokio::test]
+    async fn closing_inventory_cancels_pending_requests() {
+        let (tx, closed) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let _tx = tx;
+            std::future::pending::<()>().await;
+        });
+        let (_, result) = std::sync::mpsc::channel();
+        drop(HealthWindow {
+            title: String::new(),
+            task,
+            result,
+            message: None,
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), closed)
+                .await
+                .unwrap()
+                .is_err()
+        );
+    }
+    #[test]
+    fn modern_readings_and_scoped_inventory() {
+        let list = serde_json::json!([
+            {"@odata.id":"/redfish/v1/Chassis/1/Sensors/a"},
+            {"@odata.id":"/redfish/v1/Chassis/1/Sensors/a/"},
+            {"@odata.id":"/redfish/v1/Chassis/2/Sensors/b"},
+            {"@odata.id":"/redfish/v1/Chassis/1/Sensors/../foo"},
+            {"@odata.id":"/redfish/v1/Chassis/1/Sensors/c"},
+            {"@odata.id":"/redfish/v1/Chassis/1/Sensors/d"}
+        ]);
+        assert_eq!(
+            links(&list, "/redfish/v1/Chassis/1/Sensors/", 2),
+            [
+                "/redfish/v1/Chassis/1/Sensors/a",
+                "/redfish/v1/Chassis/1/Sensors/c"
+            ]
+        );
+        let mut data = serde_json::json!({"ReadingType":"Temperature","ReadingUnits":"Cel","Reading":41.5,"Name":"Inlet","Status":{"Health":"Critical"}});
+        assert_eq!(sensor(&data).unwrap(), "Inlet   41.5 °C (critical)");
+        data["ReadingUnits"] = "V".into();
+        assert!(sensor(&data).is_none());
+        data["ReadingType"] = "Voltage".into();
+        assert_eq!(sensor(&data).unwrap(), "Inlet   41.5 V (critical)");
+        data["Reading"] = Value::Null;
+        assert!(sensor(&data).is_none());
+    }
     #[test]
     fn pinned_origin_only_and_power_status() {
         let link = |path| serde_json::json!({"Members":[{"@odata.id":path}]});
         assert_eq!(
-            member(&link("/redfish/v1/Systems/1")).unwrap(),
+            links(
+                &link("/redfish/v1/Systems/1")["Members"],
+                "/redfish/v1/Systems/",
+                8
+            )[0],
             "/redfish/v1/Systems/1"
         );
         for url in [
@@ -331,7 +475,7 @@ mod tests {
             "/redfish/v1/Systems/..",
             "/redfish/v1/Systems/1\r\n",
         ] {
-            assert!(member(&link(url)).is_err());
+            assert!(links(&link(url)["Members"], "/redfish/v1/Systems/", 8).is_empty());
         }
         let status = serde_json::json!({"Status":{"Health":"OK"},"PowerState":"On"}).to_string();
         let raw = format!(
