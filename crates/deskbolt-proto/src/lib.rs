@@ -16,6 +16,7 @@ pub mod partial_file;
 pub mod native_clipboard;
 pub mod tls;
 pub mod quic;
+pub mod discovery;
 pub mod voice;
 pub mod video_pipeline;
 #[cfg(target_os = "windows")]

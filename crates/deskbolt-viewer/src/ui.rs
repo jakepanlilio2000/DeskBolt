@@ -46,6 +46,7 @@ pub struct DeskBoltViewerApp {
     search_query: String,
     focus_search: bool,
     show_quick_connect: bool,
+    lan: Option<deskbolt_proto::discovery::Browser>,
     quick_host: String,
     quick_port: String,
     quick_mode: SessionMode,
@@ -218,6 +219,7 @@ impl DeskBoltViewerApp {
             search_query: String::new(),
             focus_search: false,
             show_quick_connect: false,
+            lan: None,
             quick_host: String::new(),
             quick_port: "4899".into(),
             quick_mode: settings.default_mode,
@@ -610,6 +612,7 @@ impl eframe::App for DeskBoltViewerApp {
                 ui.horizontal_wrapped(|ui| {
                     if ui.selectable_label(self.show_quick_connect, "⚡ Quick Connect").clicked() {
                         self.show_quick_connect = !self.show_quick_connect;
+                        if !self.show_quick_connect { self.lan = None; }
                     }
                     if ui.button("+ Add").clicked() {
                         self.props_modal = Some(HostPropertiesModal::from_host(self.selected_folder, None));
@@ -682,6 +685,25 @@ impl eframe::App for DeskBoltViewerApp {
                 if self.show_quick_connect {
                     ui.separator();
                     ui.horizontal(|ui| {
+                        let mut browse = self.lan.is_some();
+                        if ui.checkbox(&mut browse, "Find nearby hosts").changed() {
+                            self.lan = if browse {
+                                deskbolt_proto::discovery::Browser::start()
+                                    .map_err(|e| self.status_line = e).ok()
+                            } else { None };
+                        }
+                        if let Some(browser) = self.lan.as_mut() {
+                            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+                            egui::ComboBox::from_id_salt("lan-hosts").selected_text("Nearby").show_ui(ui, |ui| {
+                                for (ip, port, os, fingerprint) in browser.hosts() {
+                                    if ui.selectable_label(false, format!("{os}  {ip}:{port}"))
+                                        .on_hover_text(format!("Advertised fingerprint (unverified)\n{fingerprint}")).clicked() {
+                                        self.quick_host = ip.to_string();
+                                        self.quick_port = port.to_string();
+                                    }
+                                }
+                            });
+                        }
                         ui.label("Quick Connect:");
                         let host_resp = ui.add(
                             egui::TextEdit::singleline(&mut self.quick_host)

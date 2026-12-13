@@ -64,6 +64,11 @@ pub async fn run_tcp_server(
         .await
         .map_err(|e| format!("failed to bind {bind_target}: {e}"))?;
 
+    let _advertisement = if cfg.mdns {
+        Some(deskbolt_proto::discovery::advertise(
+            listener.local_addr().map_err(|e| e.to_string())?, &sha256_fingerprint(&cert_der),
+        )?)
+    } else { None };
     info!("DeskBolt server listening on {bind_target} (TLS 1.3)");
     serve_listener_with_policy(
         listener,

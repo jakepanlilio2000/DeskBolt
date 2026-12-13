@@ -132,6 +132,7 @@ pub struct ServerConfig {
     // Capture & privacy
     pub default_quality: VideoQualityMode,
     pub max_fps: u8,
+    pub mdns: bool,
     pub quic: bool,
     pub capture_cursor: bool,
     pub curtain_on_control: bool,
@@ -166,6 +167,7 @@ impl ServerConfig {
             clipboard_max_bytes: DEFAULT_CLIPBOARD_MAX_BYTES,
             default_quality: VideoQualityMode::Auto,
             max_fps: 60,
+            mdns: false,
             quic: false,
             capture_cursor: true,
             curtain_on_control: false,
@@ -274,6 +276,7 @@ impl ServerConfig {
                         .map_err(|_| format!("invalid clipboard_max_bytes on line {ln}"))?
                         .min(MAX_CLIPBOARD_BYTES);
                 }
+                "mdns" => cfg.mdns = parse_bool(v, ln)?,
                 "quic" => cfg.quic = parse_bool(v, ln)?,
                 "capture_cursor" => cfg.capture_cursor = parse_bool(v, ln)?,
                 "curtain_on_control" => cfg.curtain_on_control = parse_bool(v, ln)?,
@@ -327,6 +330,7 @@ impl ServerConfig {
              voice_bitrate_kbps = {}\n\
              part_ttl_hours = {}\n\
              clipboard_max_bytes = {}\n\
+             mdns = {}\n\
              quic = {}\n\
              capture_cursor = {}\n\
              curtain_on_control = {}\n",
@@ -365,6 +369,7 @@ impl ServerConfig {
             self.voice_bitrate_kbps.clamp(24, 48),
             self.part_ttl_hours,
             self.clipboard_max_bytes.min(MAX_CLIPBOARD_BYTES),
+            self.mdns,
             self.quic,
             self.capture_cursor,
             self.curtain_on_control,
@@ -1028,12 +1033,14 @@ mod tests {
         cfg.voice_bitrate_kbps = 44;
         cfg.part_ttl_hours = 6;
         cfg.clipboard_max_bytes = 4096;
+        cfg.mdns = true;
         cfg.quic = true;
         cfg.capture_cursor = false;
         cfg.curtain_on_control = true;
         cfg.save(&temp).unwrap();
 
         let reloaded = ServerConfig::load_or_default(&temp).unwrap();
+        assert!(reloaded.mdns);
         assert!(reloaded.quic);
         assert_eq!(reloaded.bind_addr, "10.10.0.5");
         assert_eq!(reloaded.port, 5500);
