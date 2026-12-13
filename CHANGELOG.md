@@ -2,6 +2,25 @@
 
 Each release lists the project commits included since the previous release.
 
+## 0.1.1-beta3
+
+- docs(viewer): explain workspace, wake, editing and mobile controls (`285d3ed`)
+- feat(packaging): bundle a logo and reviewed host settings for manual installation (`c2fb873`)
+- fix(viewer): keep file sign-in and mobile session dialogs reachable (`732f166`)
+- feat(android): add trackpad gestures and floating session keys (`9215a65`)
+- feat(viewer): detach desktop tabs into independent windows (`cb85afe`)
+- feat(viewer): dock a terminal, live log or second desktop beside a session (`ce343f3`)
+- fix(viewer): use a unique identifier for the action palette (`6956a0b`)
+- fix(viewer): simplify hardware fingerprint validation (`f8fe21a`)
+- feat(viewer): find saved connections and actions with Ctrl+K (`4b51062`)
+- feat(editor): review remote text changes before saving (`dae42a0`)
+- feat(viewer): read hardware health over pinned Redfish TLS (`6f239ce`)
+- fix(android): respect mobile graphics limits on viewer startup (`2855f5b`)
+- fix(ci): only package tags published from the current branch head (`46b3f7a`)
+- test(viewer): verify wake defaults when upgrading old address books (`a62eaee`)
+- feat(viewer): wake saved desktops before a direct connection (`c718927`)
+- fix(android): bundle the native runtime required by the host (`973bbf7`)
+
 ## 0.1.1-beta2
 
 - fix(ci): release desktop packages without Android signing secrets (`625cd4b`)
