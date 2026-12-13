@@ -2,6 +2,10 @@
 
 Each release lists the project commits included since the previous release.
 
+## 0.1.1-beta7
+
+- fix(installer): keep the DeskBolt icon when the setup theme loads (`9a7e9c1`)
+
 ## 0.1.1-beta6
 
 - docs(windows): explain portable hosting and tray controls (`474331d`)
