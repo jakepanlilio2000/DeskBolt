@@ -405,6 +405,7 @@ pub struct ViewerSession {
 pub(crate) enum Route {
     #[default]
     Direct,
+    Wake(crate::wake::Settings,String),
     Support(String),
     Jump(mpsc::Sender<SessionCommand>),
     Bastion(mpsc::Sender<crate::terminal::DirectTerminalCmd>),
@@ -964,6 +965,13 @@ async fn open_session(
             .await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
         return Ok((Box::new(tls), pin));
     }
+    if let Route::Wake(settings, mac) = route {
+        let tcp = crate::wake::connect(host, port, settings, mac).await?;
+        let _ = tcp.set_nodelay(true);
+        let (tls,pin)=tokio::time::timeout(Duration::from_secs(5),connect_tls(tcp,host,verifier))
+            .await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+        return Ok((Box::new(tls),pin));
+    }
     tokio::time::timeout(Duration::from_secs(5), async {
         if let Some(name) = host.strip_prefix("quic://") {
             let addr = tokio::net::lookup_host((name, port)).await.map_err(|e| e.to_string())?
@@ -1064,7 +1072,7 @@ async fn run_session_task(
         };
         let verifier = Arc::new(TofuServerCertVerifier::new(policy));
 
-        let opened = if matches!(route, Route::Support(_)) {
+        let opened = if matches!(route, Route::Support(_) | Route::Wake(..)) {
             tokio::select! {
                 result = open_session(&host, port, &route, verifier.clone()) => result,
                 _ = cmd_rx.recv() => {

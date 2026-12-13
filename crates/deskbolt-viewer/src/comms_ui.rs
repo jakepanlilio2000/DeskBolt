@@ -37,6 +37,7 @@ pub struct HostPropertiesModal {
     pub custom_fps_override: bool,
     pub custom_fps: String,
     pub mac_address: String,
+    pub wake: crate::wake::Settings,
     pub ssh_key_path: String,
     pub saved_tunnels_json: String,
     pub oob_enabled: bool,
@@ -68,6 +69,7 @@ impl HostPropertiesModal {
                 custom_quality: h.custom_quality.unwrap_or(h.quality_mode),
                 custom_fps_override: h.custom_fps.is_some(),
                 custom_fps: h.custom_fps.map(|f| f.to_string()).unwrap_or_else(|| "60".into()),
+                wake: h.wake.clone(),
                 mac_address: h.mac_address.clone().unwrap_or_default(),
                 ssh_key_path: h.ssh_key_path.clone().unwrap_or_default(),
                 saved_tunnels_json: h.saved_tunnels_json.clone().unwrap_or_default(),
@@ -98,6 +100,7 @@ impl HostPropertiesModal {
                 custom_fps_override: false,
                 custom_fps: "60".into(),
                 mac_address: String::new(),
+                wake: Default::default(),
                 ssh_key_path: String::new(),
                 saved_tunnels_json: String::new(),
                 oob_enabled: false,
@@ -604,7 +607,13 @@ impl DeskBoltViewerApp {
                                 ui.add(egui::TextEdit::singleline(&mut modal.mac_address).hint_text("AA:BB:CC:DD:EE:FF"));
                                 ui.end_row();
                             });
-                            ui.label("Used by Wake-on-LAN actions to power on dormant hardware.");
+                            ui.checkbox(&mut modal.wake.enabled,"Auto-Wake on Connect");
+                            if modal.wake.enabled {
+                                ui.label("Broadcast address");
+                                ui.text_edit_singleline(&mut modal.wake.broadcast);
+                                ui.add(egui::Slider::new(&mut modal.wake.wait_secs,5..=300).text("Boot wait (seconds)"));
+                                ui.label("Sends one wake packet when a direct desktop connection fails.");
+                            }
                         }
                         HostPropertiesTab::OobHardware => {
                             egui::Grid::new("prop_oob").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
@@ -685,6 +694,7 @@ impl DeskBoltViewerApp {
                                     custom_quality: modal.custom_quality_override.then_some(modal.custom_quality),
                                     notes: Some(modal.notes.clone()),
                                     jump_host_id: modal.jump_host_id,
+                                    wake: modal.wake.clone(),
                                 }) {
                                     Ok(_) => {
                                         keep_open = false;

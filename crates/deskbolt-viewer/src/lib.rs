@@ -19,6 +19,7 @@ pub mod shortcuts;
 pub mod terminal;
 mod typing;
 pub mod ui;
+pub mod wake;
 #[cfg(not(target_os = "android"))]
 mod gateway;
 

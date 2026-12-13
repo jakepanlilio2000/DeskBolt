@@ -305,7 +305,15 @@ impl DeskBoltViewerApp {
                     }
                 }
                 Err(error) => { self.status_line = error; return; }
-                Ok(None) => {}
+                Ok(None) => {
+                    match self.db.find_host_by_id_or_uuid(&id.to_string()) {
+                        Ok(Some(saved)) if saved.id==id && saved.wake.enabled && saved.host == target.host && saved.port == target.port => {
+                            route=crate::session::Route::Wake(saved.wake, saved.mac_address.unwrap_or_default());
+                        }
+                        Err(e)=>{self.status_line=e;return;}
+                        _=>{}
+                    }
+                }
             }
         }
         self.launch_routed(ctx, target, route);
