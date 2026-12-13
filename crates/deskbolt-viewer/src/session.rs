@@ -1056,18 +1056,11 @@ async fn run_session_task(
                 return;
             };
             attempts += 1;
-            let timer = tokio::time::sleep(delay);
-            tokio::pin!(timer);
-            loop {
-                tokio::select! {
-                    _ = &mut timer => break,
-                    cmd = cmd_rx.recv() => match cmd {
-                        None | Some(SessionCommand::Disconnect | SessionCommand::CancelConnect) => {
-                            notify(SessionUiEvent::PhaseChanged(ConnectionPhase::Disconnected("Cancelled.".into())));
-                            return;
-                        }
-                        _ => {}
-                    }
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {},
+                _ = wait_cancel(&mut cmd_rx) => {
+                    notify(SessionUiEvent::PhaseChanged(ConnectionPhase::Disconnected("Cancelled.".into())));
+                    return;
                 }
             }
         }
@@ -1080,7 +1073,7 @@ async fn run_session_task(
         let opened = if matches!(route, Route::Support(_) | Route::Wake(..)) {
             tokio::select! {
                 result = open_session(&host, port, &route, verifier.clone()) => result,
-                _ = cmd_rx.recv() => {
+                _ = wait_cancel(&mut cmd_rx) => {
                     notify(SessionUiEvent::PhaseChanged(ConnectionPhase::Disconnected("Cancelled.".into())));
                     return;
                 }
@@ -2386,6 +2379,28 @@ fn record(recorder: &mut Option<Recorder>, track: Track, monitor: u8, flags: u8,
     if recorder.as_ref().is_some_and(|writer| !writer.queue(track, monitor, flags, data, key)) {
         *recorder = None;
     }
+}
+
+async fn wait_cancel(commands: &mut mpsc::Receiver<SessionCommand>) {
+    while let Some(cmd) = commands.recv().await {
+        if matches!(cmd, SessionCommand::CancelConnect | SessionCommand::Disconnect) {
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn wake_ignores_input_until_cancelled() {
+    let (tx, mut rx) = mpsc::channel(4);
+    tx.send(SessionCommand::Input(InputMsg::ReleaseAllKeys)).await.unwrap();
+    tx.send(SessionCommand::CancelConnect).await.unwrap();
+    tx.send(SessionCommand::Disconnect).await.unwrap();
+    wait_cancel(&mut rx).await;
+    assert_eq!(rx.len(), 1);
+    wait_cancel(&mut rx).await;
+    assert!(rx.is_empty());
+    drop(tx);
+    wait_cancel(&mut rx).await;
 }
 
 async fn wait_tofu_decision(cmd_rx: &mut mpsc::Receiver<SessionCommand>) -> Option<(bool, bool)> {
