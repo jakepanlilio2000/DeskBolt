@@ -69,7 +69,7 @@ def main():
     parser.add_argument("release_dir", type=Path)
     args = parser.parse_args()
     suffix = ".exe" if os.name == "nt" else ""
-    for binary, title in (("deskbolt-viewer", "DeskBolt Viewer"), ("deskbolt-server", "DeskBolt Host")):
+    for binary, title in (("deskbolt-viewer", "DeskBolt Viewer"), ("deskbolt-server", "DeskBolt Host"), ("deskbolt-pkg-builder", "DeskBolt Package Builder")):
         try:
             audit(args.release_dir.resolve() / f"{binary}{suffix}", title)
         except (OSError, ValueError, subprocess.TimeoutExpired) as error:

@@ -276,7 +276,7 @@ jobs:
           $ver = "${{ steps.rel.outputs.version }}"
           $tag = "${{ steps.rel.outputs.tag }}"
           New-Item -ItemType Directory -Force -Path dist/windows | Out-Null
-          Copy-Item target/release/deskbolt-server.exe, target/release/deskbolt-viewer.exe, LICENSE, README.md dist/windows/
+          Copy-Item target/release/deskbolt-server.exe, target/release/deskbolt-viewer.exe, target/release/deskbolt-pkg-builder.exe, LICENSE, README.md dist/windows/
           Compress-Archive -Path dist/windows/* -DestinationPath "DeskBolt-$tag-windows-x64.zip" -Force
           makensis "/DVERSION=$ver" packaging/windows/deskbolt.nsi
           Move-Item -Force "packaging/windows/DeskBolt-v$ver-windows-x64-setup.exe" .
@@ -310,7 +310,7 @@ jobs:
           STAGE="dist/DeskBolt-${TAG}-linux-x86_64"
           mkdir -p "${STAGE}"
           cp target/release/deskbolt-server target/release/deskbolt-viewer \
-             packaging/linux/deskbolt-server.service packaging/linux/deskbolt-viewer.desktop \
+             target/release/deskbolt-pkg-builder packaging/linux/deskbolt-server.service packaging/linux/deskbolt-viewer.desktop \
              assets/icons/deskbolt-256.png packaging/linux/deskbolt-server.desktop LICENSE README.md "${STAGE}/"
           tar -C dist -czf "dist/linux-out/DeskBolt-${TAG}-linux-x86_64.tar.gz" "DeskBolt-${TAG}-linux-x86_64"
 
@@ -389,7 +389,11 @@ jobs:
             target/aarch64-apple-darwin/release/deskbolt-server \
             target/x86_64-apple-darwin/release/deskbolt-server \
             -output "dist/macos/bin/deskbolt-server"
-          chmod +x "${APP}/Contents/MacOS/deskbolt-viewer" "dist/macos/bin/deskbolt-server"
+          lipo -create \
+            target/aarch64-apple-darwin/release/deskbolt-pkg-builder \
+            target/x86_64-apple-darwin/release/deskbolt-pkg-builder \
+            -output "dist/macos/bin/deskbolt-pkg-builder"
+          chmod +x "${APP}/Contents/MacOS/deskbolt-viewer" "dist/macos/bin/deskbolt-server" "dist/macos/bin/deskbolt-pkg-builder"
 
           cp assets/icons/deskbolt.icns "${APP}/Contents/Resources/"
           cat > "${APP}/Contents/Info.plist" <<EOF
