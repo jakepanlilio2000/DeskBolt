@@ -1638,7 +1638,7 @@ dependencies = [
 
 [[package]]
 name = "deskbolt-cli"
-version = "0.1.1-beta1"
+version = "0.1.1-beta2"
 dependencies = [
  "deskbolt-proto",
  "hex",
@@ -1654,7 +1654,7 @@ dependencies = [
 
 [[package]]
 name = "deskbolt-proto"
-version = "0.1.1-beta1"
+version = "0.1.1-beta2"
 dependencies = [
  "arboard",
  "argon2 0.5.3",
@@ -1683,7 +1683,7 @@ dependencies = [
 
 [[package]]
 name = "deskbolt-relay"
-version = "0.1.1-beta1"
+version = "0.1.1-beta2"
 dependencies = [
  "ring",
  "tokio",
@@ -1691,7 +1691,7 @@ dependencies = [
 
 [[package]]
 name = "deskbolt-server"
-version = "0.1.1-beta1"
+version = "0.1.1-beta2"
 dependencies = [
  "ashpd",
  "base64",
@@ -1740,7 +1740,7 @@ dependencies = [
 
 [[package]]
 name = "deskbolt-viewer"
-version = "0.1.1-beta1"
+version = "0.1.1-beta2"
 dependencies = [
  "android-activity",
  "cpal",
