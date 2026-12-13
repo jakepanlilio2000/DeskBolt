@@ -4,11 +4,11 @@ use sha2::{Digest, Sha256};
 use std::{
     env,
     fs::File,
-    io::{Read, Write},
+    io::{Cursor, Read, Write},
     path::Path,
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const HELP: &str = "Build a settings archive for manual installation.\nUsage: deskbolt-pkg-builder --logo LOGO --config FILE --port PORT --out FILE.tar.gz [--package RELEASE --sha256 DIGEST]";
+const HELP: &str = "DeskBolt Package Builder\nBuild a settings archive for manual installation.\nUsage: deskbolt-pkg-builder --logo LOGO --config FILE --port PORT --out FILE.tar.gz|FILE.zip [--package RELEASE --sha256 DIGEST]";
 fn settings(raw: &str, port: u16) -> Result<String> {
     if port == 0 {
         return Err("Choose a nonzero port.".into());
@@ -120,31 +120,74 @@ fn verified<'a>(name: &'a str, bytes: Vec<u8>, expected: &str) -> Result<Release
     })
 }
 fn package(
-    out: impl Write,
+    output: &mut Vec<u8>,
     config: &str,
     logo: &[u8],
     release: Option<&Release<'_>>,
+    windows: bool,
 ) -> Result<()> {
-    let mut tgz = tar::Builder::new(GzEncoder::new(out, Compression::fast()));
-    let mut append = |name: &str, data: &[u8]| -> Result<()> {
-        let mut header = tar::Header::new_ustar();
-        header.set_size(data.len() as u64);
-        header.set_mode(0o644);
-        header.set_cksum();
-        tgz.append_data(&mut header, name, data)?;
-        Ok(())
-    };
-    append("config.toml", config.as_bytes())?;
-    append("logo.png", logo)?;
-    append("README.txt",b"Check the installer checksum against the published release before installing. Review the settings with the device owner before applying them. Set up authentication locally. The logo is provided for your distribution materials.\n")?;
-    if let Some(release) = release {
-        append(release.name, &release.bytes)?;
-        append(
-            "SHA256SUMS.txt",
-            format!("{}  {}\n", release.digest, release.name).as_bytes(),
-        )?;
+    let package_name = release.map_or("Install the desktop app separately.", |r| r.name);
+    // The page is static and stays useful on machines without network access.
+    let safe_config = config
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let review = format!(
+        r#"<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' file:">
+<title>DeskBolt setup</title>
+<style>body{{max-width:42rem;margin:5vh auto;padding:1rem;color:#162b47;font:1rem/1.55 system-ui}}
+img{{max-width:10rem;max-height:5rem}}pre{{padding:1rem;background:#eef5fc;overflow:auto}}h2{{font-size:1.15rem}}</style>
+<img src="logo.png" alt="Organization logo"><h1>DeskBolt setup</h1>
+<h2>1. Verify the package</h2><p>{package_name}</p>
+<p>Compare the package checksum with the one published for this release. Open the verified package to install the app.</p>
+<h2>2. Review the proposed settings</h2><pre>{safe_config}</pre>
+<h2>3. Set up this device</h2><p>Review config.toml with the device owner. Keep existing access policies in place.
+Choose a password locally and confirm each incoming connection.</p></html>"#
+    );
+    let mut entries = vec![
+        ("config.toml",config.as_bytes()),
+        ("logo.png",logo),
+        ("README.txt",b"Extract all files together and open Setup.html to review the settings. Verify the installer against the published release checksums before installation.\n".as_slice()),
+        ("Setup.html",review.as_bytes()),
+    ];
+    if let Some(r) = release {
+        entries.push((r.name, r.bytes.as_slice()));
     }
-    tgz.into_inner()?.finish()?;
+    let mut checksums = String::new();
+    for (name, data) in &entries {
+        let digest = match release {
+            Some(r) if r.name == *name => r.digest.clone(),
+            _ => format!("{:x}", Sha256::digest(data)),
+        };
+        checksums.push_str(&format!("{digest}  {name}\n"));
+    }
+    entries.push(("SHA256SUMS.txt", checksums.as_bytes()));
+    if windows {
+        let mut zip = zip::ZipWriter::new(Cursor::new(output));
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, data) in entries {
+            zip.start_file(name, opts)?;
+            zip.write_all(data)?;
+        }
+        zip.finish()?;
+    } else {
+        let mut tgz = tar::Builder::new(GzEncoder::new(output, Compression::fast()));
+        for (name, data) in entries {
+            let mut header = tar::Header::new_ustar();
+            header.set_size(data.len() as u64);
+            header.set_mode(if name.ends_with(".AppImage") {
+                0o755
+            } else {
+                0o644
+            });
+            header.set_cksum();
+            tgz.append_data(&mut header, name, data)?;
+        }
+        tgz.into_inner()?.finish()?;
+    }
     Ok(())
 }
 fn main() -> Result<()> {
@@ -152,6 +195,15 @@ fn main() -> Result<()> {
     if args == ["--help"] {
         println!("{HELP}");
         return Ok(());
+    }
+    if args.chunks(2).any(|pair| {
+        !matches!(
+            pair[0].as_str(),
+            "--logo" | "--config" | "--port" | "--out" | "--package" | "--sha256"
+        )
+    }) {
+        eprintln!("Unknown option. Run with --help for available options.");
+        std::process::exit(2);
     }
     if !matches!(args.len(), 8 | 12) {
         return Err(HELP.into());
@@ -185,7 +237,12 @@ fn main() -> Result<()> {
     } else {
         None
     };
-    package(&mut bytes, &config, &png, release.as_ref())?;
+    let target = dest.to_string_lossy().to_ascii_lowercase();
+    let windows = target.ends_with(".zip");
+    if !windows && !target.ends_with(".tar.gz") {
+        return Err("Choose an output ending in .zip or .tar.gz.".into());
+    }
+    package(&mut bytes, &config, &png, release.as_ref(), windows)?;
     File::create_new(dest)?.write_all(&bytes)?;
     Ok(())
 }
@@ -215,20 +272,40 @@ mod tests {
         assert!(verified("DeskBolt-script.cmd", bytes.to_vec(), &digest).is_err());
         let release = verified(name, bytes.to_vec(), &digest).unwrap();
         let mut out = Vec::new();
-        package(&mut out, "", b"png", Some(&release)).unwrap();
-        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(out.as_slice()));
-        let mut entries = archive.entries().unwrap().skip(3);
-        for (expected_name, data) in [
-            (name, bytes.as_slice()),
-            ("SHA256SUMS.txt", format!("{digest}  {name}\n").as_bytes()),
-        ] {
-            let mut entry = entries.next().unwrap().unwrap();
-            assert_eq!(entry.path().unwrap(), Path::new(expected_name));
-            let mut buffer = Vec::new();
-            entry.read_to_end(&mut buffer).unwrap();
-            assert_eq!(buffer, data);
+        package(&mut out, "port = 5000", b"png", Some(&release), true).unwrap();
+        let mut archive = zip::ZipArchive::new(Cursor::new(out)).unwrap();
+        let mut original = Vec::new();
+        archive
+            .by_name(name)
+            .unwrap()
+            .read_to_end(&mut original)
+            .unwrap();
+        assert_eq!(original, bytes);
+        let mut page = String::new();
+        archive
+            .by_name("Setup.html")
+            .unwrap()
+            .read_to_string(&mut page)
+            .unwrap();
+        assert!(page.contains("port = 5000") && page.contains(name) && page.contains("logo.png"));
+        let mut sums = String::new();
+        archive
+            .by_name("SHA256SUMS.txt")
+            .unwrap()
+            .read_to_string(&mut sums)
+            .unwrap();
+        assert_eq!(sums.lines().count(), archive.len() - 1);
+        assert!(sums.contains(&format!("{digest}  {name}\n")));
+        for line in sums.lines() {
+            let (expected, entry) = line.split_once("  ").unwrap();
+            let mut data = Vec::new();
+            archive
+                .by_name(entry)
+                .unwrap()
+                .read_to_end(&mut data)
+                .unwrap();
+            assert_eq!(format!("{:x}", Sha256::digest(&data)), expected);
         }
-        assert!(entries.next().is_none());
     }
     #[test]
     fn roundtrip() {
@@ -237,7 +314,7 @@ mod tests {
         let cfg = settings("port=80", 5123).unwrap();
         assert!(cfg.contains("port = 5123"));
         let mut out = Vec::new();
-        package(&mut out, &cfg, &png, None).unwrap();
+        package(&mut out, &cfg, &png, None, false).unwrap();
         let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(out.as_slice()));
         let files = archive
             .entries()
@@ -246,7 +323,14 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             files,
-            ["config.toml", "logo.png", "README.txt"].map(std::path::PathBuf::from)
+            [
+                "config.toml",
+                "logo.png",
+                "README.txt",
+                "Setup.html",
+                "SHA256SUMS.txt"
+            ]
+            .map(std::path::PathBuf::from)
         );
     }
 }
