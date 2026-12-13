@@ -1651,6 +1651,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "deskbolt-relay"
+version = "0.1.1-beta1"
+dependencies = [
+ "ring",
+ "tokio",
+]
+
+[[package]]
 name = "deskbolt-server"
 version = "0.1.1-beta1"
 dependencies = [
