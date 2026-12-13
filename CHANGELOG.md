@@ -2,6 +2,13 @@
 
 Each release lists the project commits included since the previous release.
 
+## 0.1.1-beta11
+
+- docs(android): explain private network and emulator connections (`919d96e`)
+- feat(android): show connection details and configure attended sharing (`c1369ae`)
+- chore(repo): keep workspace tooling and planning notes local (`a713612`)
+- fix(viewer): accept pasted host and port in connection forms (`6f75442`)
+
 ## 0.1.1-beta10
 
 - docs(wiki): share the full publishing checklist with contributors (`4a3ee95`)
