@@ -437,6 +437,16 @@ impl eframe::App for DeskBoltViewerApp {
 
         self.panes.begin_frame();
         self.poll_all_sessions(&ctx);
+        if cfg!(target_os="android") {
+            let interrupted=!ctx.input(|i|i.focused) || ctx.egui_wants_keyboard_input()
+                || self.sessions.iter().any(|s|s.file_transfer.open);
+            for s in &mut self.sessions {
+                if interrupted || self.active_tab_id!=Some(s.id) || s.mode!=SessionMode::FullControl
+                    || !matches!(s.phase,ConnectionPhase::Connected) {
+                    crate::mobile_input::cancel(s);
+                }
+            }
+        }
         for session in &mut self.sessions {
             crate::monitor_workspace::show_windows(&ctx, session, self.settings.remote_cursor_sync);
         }
@@ -1852,8 +1862,9 @@ impl DeskBoltViewerApp {
                 });
             });
 
-            if cfg!(target_os="android") && !blocked {
-                crate::mobile_input::bar(ui.ctx(), &mut self.sessions[idx]);
+            if cfg!(target_os="android") {
+                if blocked {crate::mobile_input::cancel(&mut self.sessions[idx]);}
+                else {crate::mobile_input::bar(ui.ctx(), &mut self.sessions[idx]);}
             }
             // Bottom Session Status Strip
             egui::Panel::bottom("session_status_strip").show(ui, |ui| {
@@ -2155,15 +2166,16 @@ impl DeskBoltViewerApp {
                                     if !hook_allowed && !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.focused) {
                                         let events = ui.input(|i| i.events.clone());
                                         for ev in events {
-                                            if let egui::Event::Key { key, pressed, repeat: false, .. } = ev
-                                                && !matches!(ev, egui::Event::Key { modifiers, .. } if typing_hotkey.is_some_and(|hotkey| {
+                                            if let egui::Event::Key { key, pressed, repeat, modifiers, .. } = ev
+                                                && (!repeat || cfg!(target_os="android"))
+                                                && !typing_hotkey.is_some_and(|hotkey| {
                                                     key == hotkey.key && modifiers.ctrl == hotkey.ctrl
                                                         && modifiers.alt == hotkey.alt && modifiers.shift == hotkey.shift
-                                                }))
+                                                })
                                                 && let Some(ke) = egui_key_to_key_event(key, pressed)
                                             {
                                                 if cfg!(target_os="android"){
-                                                    crate::mobile_input::forward_key(s,ke,ui.input(|i|i.modifiers));
+                                                    crate::mobile_input::forward_key(s,ke,modifiers);
                                                 }else{
                                                     s.send_cmd(SessionCommand::Input(InputMsg::Key(ke)));
                                                 }

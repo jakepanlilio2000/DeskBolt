@@ -17,6 +17,7 @@ pub(crate) struct Controls {
     moved: bool,
     last_tap: f64,
     held: [bool; 4],
+    pressed: Vec<KeyEvent>,
 }
 impl Default for Controls {
     fn default() -> Self {
@@ -29,6 +30,7 @@ impl Default for Controls {
             moved: false,
             last_tap: -1.,
             held: [false; 4],
+            pressed: Vec::new(),
         }
     }
 }
@@ -90,20 +92,57 @@ fn modifiers(s: &mut ViewerSession, next: [bool; 4]) {
         }
     }
 }
+impl Controls {
+    fn track(&mut self, key: KeyEvent) -> bool {
+        let index = self.pressed.iter().position(|k| k.vk_code == key.vk_code);
+        match (key.down, index) {
+            (true, None) => self.pressed.push(key),
+            (true, Some(_)) => {} // A repeat still forwards the press.
+            (false, Some(i)) => {
+                self.pressed.remove(i);
+            }
+            (false, None) => return false,
+        }
+        true
+    }
+    fn release_keys(&mut self) -> impl Iterator<Item = KeyEvent> + '_ {
+        self.pressed
+            .drain(..)
+            .rev()
+            .map(|k| KeyEvent { down: false, ..k })
+    }
+}
+pub fn cancel(s: &mut ViewerSession) {
+    if matches!(s.phase, ConnectionPhase::Connected) && s.mode == SessionMode::FullControl {
+        let releases: Vec<_> = s.mobile.release_keys().collect();
+        for key in releases {
+            s.send_cmd(SessionCommand::Input(InputMsg::Key(key)));
+        }
+        modifiers(s, [false; 4]);
+        if s.mobile.drag {
+            button(s, false);
+        }
+    }
+    s.mobile = Controls {
+        trackpad: s.mobile.trackpad,
+        position: s.mobile.position,
+        ..Default::default()
+    };
+}
 pub fn forward_key(s: &mut ViewerSession, mut key: KeyEvent, m: Modifiers) {
     key.scan_code = keycode(key.vk_code);
-    if key.scan_code == 0 {
+    if key.scan_code == 0 || !s.mobile.track(key) {
         return;
     }
+    let [ctrl, alt, meta] = s.mobile.modifiers;
     if key.down {
-        let [ctrl, alt, meta] = s.mobile.modifiers;
         modifiers(
             s,
             [ctrl || m.ctrl, alt || m.alt, meta || m.mac_cmd, m.shift],
         );
     }
     s.send_cmd(SessionCommand::Input(InputMsg::Key(key)));
-    if !key.down {
+    if !key.down && s.mobile.pressed.is_empty() {
         modifiers(s, [false; 4]);
         s.mobile.modifiers = [false; 3];
     }
@@ -275,6 +314,22 @@ mod tests {
     fn trackpad_clamps_relative_motion() {
         let r = Rect::from_min_size(Pos2::ZERO, egui::vec2(100., 100.));
         assert_eq!(delta((0.5, 0.5), egui::vec2(25., -90.), r), (0.75, 0.));
+    }
+    #[test]
+    fn repeated_keys_and_chords_release_once_on_focus_loss() {
+        let mut controls = Controls::default();
+        let a = egui_key_to_key_event(Key::A, true).unwrap();
+        let b = egui_key_to_key_event(Key::B, true).unwrap();
+        assert!(controls.track(a));
+        assert!(controls.track(a));
+        assert!(controls.track(b));
+        assert_eq!(controls.pressed.len(), 2);
+        assert!(controls.track(KeyEvent { down: false, ..a }));
+        assert_eq!(controls.pressed, [b]);
+        let up = KeyEvent { down: false, ..b };
+        assert_eq!(controls.release_keys().collect::<Vec<_>>(), [up]);
+        assert!(!controls.track(up));
+        assert_eq!(controls.release_keys().count(), 0);
     }
     #[test]
     fn physical_key_scans() {
