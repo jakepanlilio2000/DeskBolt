@@ -1,6 +1,6 @@
 use crate::{
     comms_ui::{HostPropertiesModal, HostPropertiesTab, OptionsModalState},
-    db::HostRow,
+    db::{HostRow, ScaleMode},
     ui::DeskBoltViewerApp,
 };
 use deskbolt_proto::SessionMode;
@@ -23,7 +23,9 @@ enum Action {
     Presets(usize),
     Copy(usize),
     Switch(u64),
-    Fit(u64),
+    Scale(u64, ScaleMode),
+    Quality(u64),
+    Detach(u64),
     Options,
 }
 fn rank(text: &str, query: &str) -> Option<usize> {
@@ -52,6 +54,12 @@ impl DeskBoltViewerApp {
                 hosts: self.db.list_hosts(None, "").unwrap_or_default(),
                 ..Default::default()
             };
+        }
+        if owner == ViewportId::ROOT
+            && p.owner
+                .is_some_and(|id| id != owner && !ctx.input(|i| i.raw.viewports.contains_key(&id)))
+        {
+            *p = Palette::default();
         }
         if p.owner != Some(owner) {
             return p.open();
@@ -88,11 +96,31 @@ impl DeskBoltViewerApp {
                     continue;
                 }
                 add(format!("Switch to {}", s.title), "", Action::Switch(s.id));
+                for mode in ScaleMode::ALL {
+                    add(
+                        format!("{} · {}", mode.label(), s.title),
+                        "zoom scale",
+                        Action::Scale(s.id, mode),
+                    );
+                }
+                let verb = if s.quality_hud { "Hide" } else { "Show" };
                 add(
-                    format!("Fit to window · {}", s.title),
-                    "zoom",
-                    Action::Fit(s.id),
+                    format!("{verb} Quality HUD · {}", s.title),
+                    "latency bandwidth",
+                    Action::Quality(s.id),
                 );
+                if !cfg!(target_os = "android") {
+                    let label = if self.detached.contains(&s.id) {
+                        "Return to tabs"
+                    } else {
+                        "Open in window"
+                    };
+                    add(
+                        format!("{label} · {}", s.title),
+                        "detach workspace",
+                        Action::Detach(s.id),
+                    );
+                }
             }
             for (i, h) in p.hosts.iter().enumerate() {
                 add(
@@ -157,11 +185,29 @@ impl DeskBoltViewerApp {
                     self.props_modal = Some(props);
                 }
                 Some(Action::Copy(i)) => ctx.copy_text(self.admin.snippets[i].command.clone()),
-                Some(Action::Switch(id)) => {self.detached.remove(&id);self.active_tab_id = Some(id)},
-                Some(Action::Fit(id)) => {
+                Some(Action::Switch(id)) => {
+                    self.detached.remove(&id);
+                    self.active_tab_id = Some(id)
+                }
+                Some(Action::Scale(id, mode)) => {
                     if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
-                        s.fit_scale = true;
-                        self.session_scales.insert(id, crate::db::ScaleMode::Fit);
+                        s.fit_scale = mode == ScaleMode::Fit;
+                        self.session_scales.insert(id, mode);
+                    }
+                }
+                Some(Action::Quality(id)) => {
+                    if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
+                        s.quality_hud = !s.quality_hud;
+                    }
+                }
+                Some(Action::Detach(id)) => {
+                    if self.detached.remove(&id) {
+                        self.active_tab_id = Some(id);
+                    } else {
+                        self.detached.insert(id);
+                        if self.active_tab_id == Some(id) {
+                            self.active_tab_id = None;
+                        }
                     }
                 }
                 Some(Action::Options) => {
@@ -176,6 +222,12 @@ impl DeskBoltViewerApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn finds_workspace_controls_with_sparse_queries() {
+        assert!(rank("Open in window · Studio", "op win stu").is_some());
+        assert!(rank("Show Quality HUD · Lab", "qhd lab").is_some());
+        assert!(rank("Return to tabs", "returnz").is_none());
+    }
     #[test]
     fn ranks_contiguous_and_ordered_matches() {
         assert!(rank("Test Lab", "tl").is_some());
