@@ -422,7 +422,7 @@ jobs:
           export ANDROID_NDK_ROOT="${ANDROID_NDK_HOME}"
           rustup target add aarch64-linux-android x86_64-linux-android
           cargo install cargo-ndk --version 4.1.2 --locked
-          cargo ndk --target arm64-v8a --target x86_64 --platform 26 --output-dir android/app/src/main/jniLibs \
+          cargo ndk --target arm64-v8a --target x86_64 --platform 26 --link-libcxx-shared --output-dir android/app/src/main/jniLibs \
             build --release --package deskbolt-viewer --package deskbolt-server --no-default-features --locked
       - name: Sign and verify the Android release APK
         if: matrix.platform == 'android'
@@ -439,6 +439,15 @@ jobs:
           cd android
           gradle --no-daemon assembleRelease -PdeskboltVersionName="${{ steps.rel.outputs.version }}"
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify app/build/outputs/apk/release/app-release.apk
+          unzip -Z1 app/build/outputs/apk/release/app-release.apk > "$RUNNER_TEMP/apk-entries.txt"
+          for abi in arm64-v8a x86_64; do
+            for lib in libdeskbolt_server_lib.so libdeskbolt_viewer_lib.so libc++_shared.so; do
+              grep -Fxq "lib/$abi/$lib" "$RUNNER_TEMP/apk-entries.txt" || {
+                echo "::error::Missing $abi/$lib in the release APK"
+                exit 1
+              }
+            done
+          done
           cp app/build/outputs/apk/release/app-release.apk "../DeskBolt-${{ steps.rel.outputs.tag }}-android.apk"
 
       - uses: actions/upload-artifact@v4
