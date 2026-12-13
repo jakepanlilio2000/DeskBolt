@@ -94,24 +94,41 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo test --manifest-path tools/render-icon/Cargo.toml --locked
 
-  android-signing:
+  release-targets:
     if: github.event_name != 'pull_request' && !inputs.verify_only
     runs-on: ubuntu-latest
     permissions: {}
+    outputs:
+      targets: ${{ steps.select.outputs.targets }}
+      android: ${{ steps.select.outputs.android }}
     steps:
-      - name: Require Android release signing secrets
+      - name: Select desktop builds and check Android signing availability
+        id: select
+        shell: python
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
-            if [[ -z "${!name}" ]]; then
-              echo "::error::$name is required to publish the Android release."
-              exit 1
-            fi
-          done
+          import json
+          import os
+
+          targets = [
+              {"platform": "windows", "os": "windows-latest"},
+              {"platform": "linux", "os": "ubuntu-latest"},
+              {"platform": "macos", "os": "macos-latest"},
+          ]
+          signing = ("ANDROID_KEYSTORE_BASE64", "ANDROID_KEYSTORE_PASSWORD",
+                     "ANDROID_KEY_ALIAS", "ANDROID_KEY_PASSWORD")
+          android = all(os.environ.get(key, "").strip() for key in signing)
+          if android:
+              targets.append({"platform": "android", "os": "ubuntu-latest"})
+          else:
+              print("::notice::Skipping the APK because Android signing is incomplete. Desktop releases remain enabled.")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print("targets=" + json.dumps(targets), file=output)
+              print("android=" + json.dumps(android), file=output)
 
   android-pr:
     if: github.event_name == 'pull_request'
@@ -133,8 +150,9 @@ jobs:
           test -s android/app/build/outputs/apk/release/app-release-unsigned.apk
 
   version-bump:
-    needs: [verify, android-signing]
+    needs: verify
     if: >-
+      !inputs.verify_only &&
       !startsWith(github.ref, 'refs/tags/') &&
       (github.event_name == 'workflow_dispatch' ||
        (github.event_name == 'push' &&
@@ -183,25 +201,17 @@ jobs:
           git push --atomic origin "HEAD:refs/heads/${GITHUB_REF_NAME}" "refs/tags/${TAG}"
 
   build-matrix:
-    needs: [verify, android-signing, version-bump]
+    needs: [verify, release-targets, version-bump]
     if: >-
       !cancelled() &&
       needs.verify.result == 'success' &&
-      needs.android-signing.result == 'success' &&
+      needs.release-targets.result == 'success' &&
       (startsWith(github.ref, 'refs/tags/v') ||
        (needs.version-bump.result == 'success' && needs.version-bump.outputs.version != ''))
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: windows
-            os: windows-latest
-          - platform: linux
-            os: ubuntu-latest
-          - platform: macos
-            os: macos-latest
-          - platform: android
-            os: ubuntu-latest
+        include: ${{ fromJSON(needs.release-targets.outputs.targets) }}
     runs-on: ${{ matrix.os }}
     steps:
       - name: Resolve release ref
@@ -434,6 +444,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: deskbolt-${{ matrix.platform }}
+          if-no-files-found: error
           path: |
             DeskBolt-v*.zip
             DeskBolt-v*.exe
@@ -442,7 +453,7 @@ jobs:
             dist/linux-out/*
 
   publish-release:
-    needs: [version-bump, build-matrix]
+    needs: [version-bump, release-targets, build-matrix]
     if: (!cancelled()) && needs.build-matrix.result == 'success'
     runs-on: ubuntu-latest
     steps:
@@ -464,9 +475,15 @@ jobs:
 
       - name: Stage release assets and generate SHA-256 checksums
         working-directory: release-artifacts
+        env:
+          INCLUDE_ANDROID: ${{ needs.release-targets.outputs.android }}
+          TAG: ${{ steps.ver.outputs.tag }}
         run: |
           mkdir publish
-          cp -- ./*.zip ./*.exe ./*.dmg ./*.apk dist/linux-out/* publish/
+          cp -- ./*.zip ./*.exe ./*.dmg dist/linux-out/* publish/
+          if [[ "$INCLUDE_ANDROID" == "true" ]]; then
+            cp -- "DeskBolt-${TAG}-android.apk" publish/
+          fi
           cd publish
           sha256sum -- * > "DeskBolt-${{ steps.ver.outputs.tag }}-SHA256SUMS.txt"
 
