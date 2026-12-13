@@ -1,4 +1,5 @@
 mod client;
+mod update;
 use deskbolt_proto::{SystemSnapshot, phonebook::default_phonebook_path};
 use std::{
     env,
@@ -11,18 +12,24 @@ const HELP: &str = "DeskBolt CLI
   deskbolt-cli inspect --json <saved-host>
   deskbolt-cli snapshot --json <saved-host>
 
-Use a saved name or UUID and supply the password on standard input.
+  deskbolt-cli verify-update <binary> <manifest.json> <signature.hex> <public-key.hex>
+
+For remote requests, use a saved name or UUID and supply the password on standard input.
 Set DESKBOLT_PHONEBOOK to select another address book.";
 
 #[derive(Debug, PartialEq)]
 enum Action {
     Help,
+    Verify([PathBuf; 4]),
     Snapshot(String),
     Inspect(String),
 }
 
 fn parse(args: &[String]) -> Result<Action, String> {
     match args {
+        [cmd, binary, manifest, sig, key] if cmd == "verify-update" => Ok(Action::Verify(
+            [binary, manifest, sig, key].map(PathBuf::from),
+        )),
         [flag] if matches!(flag.as_str(), "-h" | "--help") => Ok(Action::Help),
         [cmd, json, host] if cmd == "inspect" && json == "--json" && !host.trim().is_empty() => {
             Ok(Action::Inspect(host.clone()))
@@ -65,6 +72,10 @@ async fn run() -> Result<(), String> {
         .map(PathBuf::from)
         .unwrap_or_else(default_phonebook_path);
     match action {
+        Action::Verify(paths) => {
+            let verified = update::check(&paths)?;
+            println!("Verified {} for {}", verified.version, verified.target);
+        }
         Action::Help => println!("{HELP}"),
         Action::Snapshot(ref host) | Action::Inspect(ref host) => {
             let endpoint = client::Endpoint::load(&db, host)?;
