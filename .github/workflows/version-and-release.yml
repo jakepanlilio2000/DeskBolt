@@ -159,8 +159,8 @@ jobs:
         !contains(github.event.head_commit.message, '[skip ci]')))
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.bump.outputs.version }}
-      tag: ${{ steps.bump.outputs.tag }}
+      version: ${{ steps.publish.outputs.version }}
+      tag: ${{ steps.publish.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -185,20 +185,38 @@ jobs:
           fi
           python3 scripts/update_changelog.py --version "${NEXT_VER}" --previous-version "${PREVIOUS_VER}"
           cargo metadata --format-version 1 > /dev/null
-          echo "version=${NEXT_VER}" >> "$GITHUB_OUTPUT"
           echo "tag=v${NEXT_VER}" >> "$GITHUB_OUTPUT"
 
       - name: Commit, tag, and push the release
+        id: publish
+        shell: bash
         if: steps.bump.outputs.tag != ''
         env:
           TAG: ${{ steps.bump.outputs.tag }}
         run: |
+          current_head() {
+            git ls-remote --exit-code origin "refs/heads/${GITHUB_REF_NAME}" | cut -f1
+          }
+          remote=$(current_head)
+          if [[ "$remote" != "$GITHUB_SHA" ]]; then
+            echo "A newer commit will handle the release."
+            exit 0
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add Cargo.toml Cargo.lock CHANGELOG.md
           git commit -m "chore(release): bump version to ${TAG} [skip ci]"
           git tag -a "${TAG}" -m "DeskBolt ${TAG}"
-          git push --atomic origin "HEAD:refs/heads/${GITHUB_REF_NAME}" "refs/tags/${TAG}"
+          if ! git push --atomic origin "HEAD:refs/heads/${GITHUB_REF_NAME}" "refs/tags/${TAG}"; then
+            remote=$(current_head)
+            if [[ "$remote" != "$GITHUB_SHA" && "$remote" != "$(git rev-parse HEAD)" ]]; then
+              echo "A newer commit arrived during the push."
+              exit 0
+            fi
+            exit 1
+          fi
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
   build-matrix:
     needs: [verify, release-targets, version-bump]
