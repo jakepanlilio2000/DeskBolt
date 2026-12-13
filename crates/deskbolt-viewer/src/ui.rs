@@ -90,6 +90,8 @@ pub struct DeskBoltViewerApp {
     pub admin: AdminUiState,
     pub(crate) palette: crate::palette::Palette,
     pub(crate) panes:crate::panes::Panes,
+    focused_session:Option<u64>,
+    pub(crate) detached:std::collections::BTreeSet<u64>,
     wall: crate::fleet::Wall,
 }
 
@@ -264,6 +266,8 @@ impl DeskBoltViewerApp {
             admin,
             palette: Default::default(),
             panes:Default::default(),
+            focused_session:None,
+            detached:Default::default(),
             wall: Default::default(),
         };
         app.reload_phonebook();
@@ -363,7 +367,7 @@ impl DeskBoltViewerApp {
         for s in &mut self.sessions {
             let (pin_opt, clip_opt) = s.poll_events();
             if s.typing_clipboard
-                && (self.active_tab_id != Some(s.id) || !_ctx.input(|input| input.focused))
+                && self.focused_session != Some(s.id)
             {
                 s.send_cmd(SessionCommand::StopTyping);
             }
@@ -1370,6 +1374,30 @@ impl DeskBoltViewerApp {
 
         #[cfg(not(target_os = "android"))]
         {
+            self.focused_session=None;
+            self.detached.retain(|id|self.sessions.iter().any(|s|s.id==*id));
+            for id in self.detached.clone(){
+                let Some(session)=self.sessions.iter().find(|s|s.id==id) else{continue};
+                let builder=ViewportBuilder::default().with_title(session.title.clone())
+                    .with_inner_size([1000.,700.]).with_min_inner_size([480.,320.]);
+                ctx.show_viewport_immediate(ViewportId::from_hash_of(("desktop",id)),builder,|ui,_|{
+                    let mut join=ui.input(|i|i.viewport().close_requested());
+                    egui::Panel::top(("join",id)).show(ui,|ui|{
+                        join|=ui.button("Return to tabs").clicked();
+                    });
+                    if join{
+                        self.detached.remove(&id);
+                        self.active_tab_id=Some(id);
+                        return;
+                    }
+                    let blocked = self.show_palette(ui.ctx());
+                    self.render_desktop(ui,id,blocked,false);
+                });
+            }
+            if !self.sessions.iter().any(|s|s.mode!=SessionMode::FileTransfer && !s.headless_admin && !self.detached.contains(&s.id)){
+                if self.focused_session.is_none(){self.hook.update_state(false,None);}
+                return;
+            }
             let vp_id = ViewportId::from_hash_of("deskbolt_sessions_viewport");
             let builder = ViewportBuilder::default()
                 .with_title("DeskBolt - Remote Sessions")
@@ -1379,6 +1407,7 @@ impl DeskBoltViewerApp {
             ctx.show_viewport_immediate(vp_id, builder, |ui, _class| {
                 self.render_session_inner(ui);
             });
+            if self.focused_session.is_none(){self.hook.update_state(false,None);}
         }
         #[cfg(target_os = "android")]
         let _ = ctx;
@@ -1391,7 +1420,7 @@ impl DeskBoltViewerApp {
 
             if close_req {
                 for s in &self.sessions {
-                    if s.mode != SessionMode::FileTransfer && !s.headless_admin {
+                    if s.mode != SessionMode::FileTransfer && !s.headless_admin && !self.detached.contains(&s.id) {
                         s.send_cmd(SessionCommand::Disconnect);
                         closed_ids.push(s.id);
                     }
@@ -1408,7 +1437,7 @@ impl DeskBoltViewerApp {
                     let tabs: Vec<(u64, String, SessionMode, bool)> = self
                         .sessions
                         .iter()
-                        .filter(|s| s.mode != SessionMode::FileTransfer && !s.headless_admin)
+                        .filter(|s| s.mode != SessionMode::FileTransfer && !s.headless_admin && !self.detached.contains(&s.id))
                         .map(|s| {
                             (
                                 s.id,
@@ -1428,7 +1457,13 @@ impl DeskBoltViewerApp {
                             title,
                             mode_label(mode)
                         );
-                        if ui.selectable_label(active, label).clicked() {
+                        let tab = ui.add(egui::Button::selectable(active,label).sense(Sense::click_and_drag()));
+                        #[cfg(not(target_os="android"))]
+                        if tab.drag_stopped() && ui.input(|i|i.pointer.interact_pos().is_some_and(|p| !tab.rect.expand(16.).contains(p))){
+                            self.detached.insert(id);
+                            if active{self.active_tab_id=None;}
+                        }
+                        if tab.clicked() {
                             self.active_tab_id = Some(id);
                         }
                         if ui.small_button("x").clicked() {
@@ -1452,21 +1487,35 @@ impl DeskBoltViewerApp {
                     self.active_tab_id = self
                         .sessions
                         .iter()
-                        .find(|s| s.mode != SessionMode::FileTransfer && !s.headless_admin)
+                        .find(|s| s.mode != SessionMode::FileTransfer && !s.headless_admin && !self.detached.contains(&s.id))
                         .map(|s| s.id);
                 }
             }
 
+
+            #[cfg(not(target_os="android"))]
+            {
+                let docked=|s:&&ViewerSession| s.mode!=SessionMode::FileTransfer && !s.headless_admin && !self.detached.contains(&s.id);
+                if !self.sessions.iter().filter(docked).any(|s|Some(s.id)==self.active_tab_id){
+                    self.active_tab_id=self.sessions.iter().find(docked).map(|s|s.id);
+                }
+            }
             let Some(active_id) = self.active_tab_id else {
                 self.hook.update_state(false, None);
                 return;
             };
+            self.render_desktop(ui,active_id,blocked,true);
+    }
+
+    fn render_desktop(&mut self,ui:&mut egui::Ui,active_id:u64,blocked:bool,docked:bool){
+            let focused=ui.input(|i|i.focused);
+            let blocked=blocked || !focused;
             let Some(idx) = self.sessions.iter().position(|s| s.id == active_id) else {
                 self.hook.update_state(false, None);
                 return;
             };
 
-            let blocked = self.show_split(ui,idx,blocked);
+            let blocked = if docked {self.show_split(ui,idx,blocked)}else{blocked};
             // Compact Session Toolbar
             let mut hook_allowed = false;
             let mut hook_tx = None;
@@ -2222,6 +2271,8 @@ impl DeskBoltViewerApp {
                 }
             });
 
+            if !focused {return;}
+            self.focused_session=Some(active_id);
             self.hook.set_typing_shortcut(TypingHotkey::parse(&self.settings.hotkey_type_clipboard), ui.ctx());
             if !self.hook.update_state(hook_allowed, hook_tx)
                 && let Some(s) = self.sessions.iter_mut().find(|s| s.id == active_id)

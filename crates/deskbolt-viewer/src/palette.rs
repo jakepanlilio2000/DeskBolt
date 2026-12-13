@@ -157,7 +157,7 @@ impl DeskBoltViewerApp {
                     self.props_modal = Some(props);
                 }
                 Some(Action::Copy(i)) => ctx.copy_text(self.admin.snippets[i].command.clone()),
-                Some(Action::Switch(id)) => self.active_tab_id = Some(id),
+                Some(Action::Switch(id)) => {self.detached.remove(&id);self.active_tab_id = Some(id)},
                 Some(Action::Fit(id)) => {
                     if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
                         s.fit_scale = true;
