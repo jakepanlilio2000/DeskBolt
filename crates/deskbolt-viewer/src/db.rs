@@ -1,4 +1,6 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "android")]
+use std::path::PathBuf;
 #[cfg(target_os = "android")]
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -299,21 +301,24 @@ pub enum ViewLayout {
     LargeIcons,
     List,
     Details,
+    FleetWall,
 }
 
 impl ViewLayout {
-    pub const ALL: [Self; 3] = [Self::LargeIcons, Self::List, Self::Details];
+    pub const ALL: [Self; 4] = [Self::LargeIcons, Self::List, Self::Details, Self::FleetWall];
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::LargeIcons => "large_icons",
             Self::List => "list",
             Self::Details => "details",
+            Self::FleetWall => "fleet_wall",
         }
     }
     pub fn from_key(s: &str) -> Self {
         match s {
             "large_icons" => Self::LargeIcons,
             "list" => Self::List,
+            "fleet_wall" => Self::FleetWall,
             _ => Self::Details,
         }
     }
@@ -322,6 +327,7 @@ impl ViewLayout {
             Self::LargeIcons => "Large Icons",
             Self::List => "List",
             Self::Details => "Details",
+            Self::FleetWall => "Fleet Wall",
         }
     }
 }

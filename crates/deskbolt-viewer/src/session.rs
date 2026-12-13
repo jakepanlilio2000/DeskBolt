@@ -374,6 +374,7 @@ pub struct ViewerSession {
     pub tunnels: Vec<TunnelRule>,
     pub next_tunnel_rule_id: u32,
     pub sys_open: bool,
+    pub(crate) health: Option<(std::time::Instant, deskbolt_proto::HostHealth)>,
     pub sys_snapshot: Option<SystemSnapshot>,
     pub sys_status: String,
     pub broadcast_responses: Vec<(u64, i32, String, Option<String>)>,
@@ -510,6 +511,7 @@ impl ViewerSession {
             tunnels: Vec::new(),
             next_tunnel_rule_id: 1,
             sys_open: false,
+            health: None,
             sys_snapshot: None,
             sys_status: String::new(),
             broadcast_responses: Vec::new(),
@@ -576,6 +578,7 @@ impl ViewerSession {
                 SessionUiEvent::PhaseChanged(p) => {
                     self.phase = p.clone();
                     if !matches!(p, ConnectionPhase::Connected) {
+                        self.health = None;
                         #[cfg(not(target_os = "android"))]
                         { self.gateway = None; }
                         self.file_transfer.remote_hash_pending = false;
@@ -828,6 +831,9 @@ impl ViewerSession {
                     }
                 }
                 SessionUiEvent::SysAdmin(smsg) => match smsg {
+                    SysAdminMsg::HealthResp(stats) => {
+                        self.health = Some((std::time::Instant::now(), stats));
+                    }
                     SysAdminMsg::SystemSnapshotResp { snapshot, error } => {
                         self.sys_snapshot = Some(snapshot);
                         self.sys_status = error.unwrap_or_else(|| "Snapshot updated".into());

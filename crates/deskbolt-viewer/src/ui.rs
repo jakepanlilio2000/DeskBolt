@@ -88,6 +88,7 @@ pub struct DeskBoltViewerApp {
     android_kbd_open: bool,
 
     pub admin: AdminUiState,
+    wall: crate::fleet::Wall,
 }
 
 struct FolderModal {
@@ -259,6 +260,7 @@ impl DeskBoltViewerApp {
             #[cfg(target_os = "android")]
             android_kbd_open: false,
             admin,
+            wall: Default::default(),
         };
         app.reload_phonebook();
         app
@@ -685,6 +687,7 @@ impl eframe::App for DeskBoltViewerApp {
                         (ViewLayout::LargeIcons, "Icons"),
                         (ViewLayout::List, "List"),
                         (ViewLayout::Details, "Details"),
+                        (ViewLayout::FleetWall, "Fleet Wall"),
                     ] {
                         if ui.selectable_label(self.settings.view_layout == lay, lbl).clicked() {
                             self.settings.view_layout = lay;
@@ -851,7 +854,9 @@ impl eframe::App for DeskBoltViewerApp {
                 });
         }
 
-        // 5. Main Host Area (Large Icons / List / Details)
+        if self.settings.view_layout != ViewLayout::FleetWall || self.hosts.is_empty() {
+            self.wall = Default::default();
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             let hosts = self.hosts.clone();
             if hosts.is_empty() {
@@ -862,6 +867,16 @@ impl eframe::App for DeskBoltViewerApp {
             }
 
             ScrollArea::vertical().show(ui, |ui| match self.settings.view_layout {
+                ViewLayout::FleetWall => {
+                    if let Some((host, existing)) = self.wall.show(ui, &hosts, &self.sessions, &self.admin.latencies) {
+                        self.selected_host_id = Some(host.id);
+                        if let Some(id) = existing {
+                            self.active_tab_id = Some(id);
+                        } else {
+                            self.launch_mode_action(&ctx, host, "full");
+                        }
+                    }
+                }
                 ViewLayout::LargeIcons => {
                     ui.horizontal_wrapped(|ui| {
                         for host in hosts {
