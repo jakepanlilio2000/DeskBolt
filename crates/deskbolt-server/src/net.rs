@@ -8,7 +8,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use deskbolt_proto::{
-    ARGON2_M_KIB, ARGON2_P_COST, ARGON2_T_COST, AsyncFrameReader, ChannelId, ClipboardSync, CommsMsg, ControlMsg,
+    AccountMethod, AccountProof, ARGON2_M_KIB, ARGON2_P_COST, ARGON2_T_COST, AsyncFrameReader, ChannelId, ClipboardSync, CommsMsg, ControlMsg,
     FLAG_KEYFRAME, FLAG_NONE, FLAG_URGENT, FileTransferMsg, Frame, InputMsg, IpRateLimiter,
     IpcMsg, NONCE_LEN, PROTO_VERSION, PowerMsg, SALT_LEN, ServerTlsStream, SessionMode,
     SpecialAction, StoredCredential, SysAdminMsg, TerminalMsg, TlsServerConfig, TunnelMsg,
@@ -44,8 +44,17 @@ pub async fn run_tcp_server(
     sas_enabled: bool,
     shutdown_rx: watch::Receiver<bool>,
 ) -> Result<(), String> {
-    let cred = Arc::new(cfg.load_credential()?);
-    let policy = ServerPolicy::from_config(&cfg);
+    let mut policy = ServerPolicy::from_config(&cfg);
+    policy.accounts = Arc::new(crate::accounts::Directory::load(&cfg.users, &cfg.authorized_keys_path)?);
+    let cred = if policy.accounts.is_empty() {
+        cfg.load_credential()?
+    } else {
+        StoredCredential {
+            salt: random_bytes().map_err(|e| e.to_string())?,
+            auth_key: random_bytes().map_err(|e| e.to_string())?,
+            m_kib: ARGON2_M_KIB, t_cost: ARGON2_T_COST, p_cost: ARGON2_P_COST,
+        }
+    };
     let bind_target = format!("{}:{}", cfg.bind_addr, cfg.port);
     let listener = TcpListener::bind(&bind_target)
         .await
@@ -56,7 +65,7 @@ pub async fn run_tcp_server(
         listener,
         cert_der,
         key_der,
-        cred,
+        Arc::new(cred),
         hub,
         sas_enabled,
         policy,
@@ -210,7 +219,7 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         return Err(reason);
     }
 
-    let (tls, mut mode, lease, video_decoders) = match tokio::time::timeout(
+    let Authenticated { tls, mut mode, lease, video_decoders, policy: effective_policy, account_name } = match tokio::time::timeout(
         preauth_timeout,
         authenticate_stream(
             stream,
@@ -239,13 +248,14 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         Err(_) => return Err("authentication timed out".into()),
     };
     drop(preauth_permit);
+    let policy = Arc::new(effective_policy);
 
     info!(%peer, ?mode, "Viewer authenticated");
     log_audit_event(
         policy.audit_log_path.as_deref(),
         &peer.to_string(),
         "auth_ok",
-        &format!("{mode:?}"),
+        &format!("account={} mode={mode:?}", account_name.as_deref().unwrap_or("legacy")),
     );
 
     let needs_desktop = mode != SessionMode::FileTransfer;
@@ -316,6 +326,14 @@ async fn approve_local_access(peer: Option<IpAddr>, mode: SessionMode, policy: &
     .unwrap_or(default_allow)
 }
 
+struct Authenticated<S> {
+    tls: ServerTlsStream<S>,
+    mode: SessionMode,
+    lease: ViewerLease,
+    video_decoders: VideoCapabilities,
+    policy: ServerPolicy,
+    account_name: Option<String>,
+}
 #[allow(clippy::too_many_arguments)]
 async fn authenticate_stream<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
@@ -327,7 +345,7 @@ async fn authenticate_stream<S: AsyncRead + AsyncWrite + Unpin>(
     roster: watch::Sender<Roster>,
     conn_id: u64,
     policy: &ServerPolicy,
-) -> Result<(ServerTlsStream<S>, SessionMode, ViewerLease, VideoCapabilities), String> {
+) -> Result<Authenticated<S>, String> {
     let mut tls = accept_tls(stream, tls_cfg)
         .await
         .map_err(|e| format!("TLS handshake failed: {e}"))?;
@@ -339,16 +357,28 @@ async fn authenticate_stream<S: AsyncRead + AsyncWrite + Unpin>(
     if hello_frame.channel != ChannelId::AuthControl {
         return Err("expected AuthControl channel for ClientHello".into());
     }
-    let ControlMsg::ClientHello {
-        proto_version,
-        client_nonce,
-        requested_mode,
-        client_name,
-        video_decoders,
-    } = unpack_message::<ControlMsg>(&hello_frame).map_err(|e| e.to_string())?
-    else {
-        return Err("expected ClientHello message".into());
+    let message = unpack_message::<ControlMsg>(&hello_frame).map_err(|e| e.to_string())?;
+    let (proto_version, client_nonce, requested_mode, client_name, video_decoders, login) = match message {
+        ControlMsg::ClientHello { proto_version, client_nonce, requested_mode, client_name, video_decoders } => {
+            if !policy.accounts.is_empty() && proto_version == PROTO_VERSION {
+                let response = pack_message(ChannelId::AuthControl, FLAG_URGENT, &ControlMsg::AccountRequired, None)
+                    .map_err(|e| e.to_string())?;
+                write_frame_async(&mut tls, response.channel, response.flags, &response.payload)
+                    .await.map_err(|e| e.to_string())?;
+                return Err("Named account sign-in required.".into());
+            }
+            (proto_version, client_nonce, requested_mode, client_name, video_decoders, None)
+        }
+        ControlMsg::AccountHello { proto_version, client_nonce, requested_mode, username, method, video_decoders } => {
+            if username.len() > 64 || policy.accounts.is_empty() {
+                return Err("Named account sign-in is unavailable.".into());
+            }
+            (proto_version, client_nonce, requested_mode, username.clone(), video_decoders, Some((username, method)))
+        }
+        _ => return Err("expected ClientHello message".into()),
     };
+    let account = login.as_ref().and_then(|(username, _)| policy.accounts.get(username));
+    let password = account.and_then(|user| user.password.as_ref()).unwrap_or(cred);
 
     if proto_version != PROTO_VERSION {
         let reject = pack_message(
@@ -396,10 +426,10 @@ async fn authenticate_stream<S: AsyncRead + AsyncWrite + Unpin>(
         FLAG_URGENT,
         &ControlMsg::ServerChallenge {
             server_nonce,
-            argon2_salt: cred.salt,
-            argon2_m_kib: cred.m_kib.max(ARGON2_M_KIB.min(1024)),
-            argon2_t: cred.t_cost.max(ARGON2_T_COST.min(1)),
-            argon2_p: cred.p_cost.max(ARGON2_P_COST.min(1)),
+            argon2_salt: password.salt,
+            argon2_m_kib: password.m_kib.max(ARGON2_M_KIB.min(1024)),
+            argon2_t: password.t_cost.max(ARGON2_T_COST.min(1)),
+            argon2_p: password.p_cost.max(ARGON2_P_COST.min(1)),
         },
         None,
     )
@@ -416,13 +446,27 @@ async fn authenticate_stream<S: AsyncRead + AsyncWrite + Unpin>(
     if auth_frame.channel != ChannelId::AuthControl {
         return Err("expected AuthControl for ClientAuth".into());
     }
-    let ControlMsg::ClientAuth { client_proof } =
-        unpack_message::<ControlMsg>(&auth_frame).map_err(|e| e.to_string())?
-    else {
-        return Err("expected ClientAuth message".into());
+    let proof = unpack_message::<ControlMsg>(&auth_frame).map_err(|e| e.to_string())?;
+    let authenticated = match (login.as_ref(), account, proof) {
+        (None, _, ControlMsg::ClientAuth { client_proof }) =>
+            verify_client_proof(&cred.auth_key, &client_nonce, &server_nonce, &cert_fp, &client_proof),
+        (Some((_, AccountMethod::Password)), Some(user), ControlMsg::AccountAuth {
+            proof: AccountProof::Password(client_proof), totp,
+        }) => user.password.is_some()
+            && verify_client_proof(&password.auth_key, &client_nonce, &server_nonce, &cert_fp, &client_proof)
+            && user.verify_totp(totp.as_deref()),
+        (Some((username, AccountMethod::Ed25519)), Some(user), ControlMsg::AccountAuth {
+            proof: AccountProof::Ed25519(parts), totp,
+        }) => {
+            let transcript = deskbolt_proto::auth::account_key_transcript(
+                username, requested_mode, &client_nonce, &server_nonce, &cert_fp,
+            );
+            user.keys.iter().any(|key| deskbolt_proto::auth::verify_account_key(key, &transcript, parts.as_flattened().try_into().expect("two signature halves")))
+                && user.verify_totp(totp.as_deref())
+        }
+        _ => false,
     };
-
-    if !verify_client_proof(&cred.auth_key, &client_nonce, &server_nonce, &cert_fp, &client_proof) {
+    if !authenticated {
         let retry_after_secs = {
             let mut lim = limiter.lock().expect("limiter mutex");
             lim.record_failure(peer_ip, Instant::now())
@@ -435,7 +479,7 @@ async fn authenticate_stream<S: AsyncRead + AsyncWrite + Unpin>(
                 server_proof: [0u8; 32],
                 granted_mode: requested_mode,
                 retry_after_secs,
-                reason: "Authentication failed. Check password and try again.".into(),
+                reason: "Authentication failed. Check your credentials and try again.".into(),
             },
             None,
         )
@@ -449,12 +493,18 @@ async fn authenticate_stream<S: AsyncRead + AsyncWrite + Unpin>(
         lim.record_success(peer_ip);
     }
 
+    let mut effective_policy = policy.clone();
+    let account_name = account.map(|user| user.username.clone());
+    if let Some(account) = account {
+        effective_policy.access = Some(account.access.clone());
+    }
+    let policy = &effective_policy;
     let effective_requested = if policy.force_view_only && requested_mode == SessionMode::FullControl {
         SessionMode::ViewOnly
     } else {
         requested_mode
     };
-    if !policy.permissions.allows_mode(effective_requested) {
+    if !policy.allows_mode(effective_requested) {
         let reject = pack_message(
             ChannelId::AuthControl,
             FLAG_URGENT,
@@ -491,11 +541,14 @@ async fn authenticate_stream<S: AsyncRead + AsyncWrite + Unpin>(
     }
 
     let (lease, granted_mode) = ViewerLease::join(roster, conn_id, &client_name, effective_requested)?;
-    if granted_mode != effective_requested && !policy.permissions.allows_mode(granted_mode) {
+    if granted_mode != effective_requested && !policy.allows_mode(granted_mode) {
         return Err("View Only mode is disabled by the host.".into());
     }
 
-    let server_proof = compute_server_proof(&cred.auth_key, &server_nonce, &client_nonce, &cert_fp);
+    let server_proof = match login.as_ref().map(|(_, method)| *method) {
+        None | Some(AccountMethod::Password) => compute_server_proof(&password.auth_key, &server_nonce, &client_nonce, &cert_fp),
+        Some(AccountMethod::Ed25519) => [0; 32],
+    };
     let ok = pack_message(
         ChannelId::AuthControl,
         FLAG_URGENT,
@@ -513,7 +566,7 @@ async fn authenticate_stream<S: AsyncRead + AsyncWrite + Unpin>(
         .await
         .map_err(|e| e.to_string())?;
 
-    Ok((tls, granted_mode, lease, video_decoders))
+    Ok(Authenticated { tls, mode: granted_mode, lease, video_decoders, policy: effective_policy, account_name })
 }
 
 struct OutboundQueues {
@@ -594,7 +647,8 @@ async fn run_authenticated_session<S: AsyncRead + AsyncWrite + Unpin + Send + 's
     let mut frames = AsyncFrameReader::default();
     let mut agent_rx = hub.from_agent_tx.subscribe();
     let mut chat_rx = chat_tx.subscribe();
-    let mut file_handler = FileSessionHandler::with_part_ttl(policy.part_ttl_hours);
+    let roots = policy.access.as_ref().and_then(|access| access.file_roots.clone());
+    let mut file_handler = FileSessionHandler::with_policy(policy.part_ttl_hours, roots);
     let (term_tx, mut term_rx) = mpsc::channel::<TerminalMsg>(64);
     let mut term_handler = TerminalSessionHandler::new(term_tx);
     let (tun_tx, mut tun_rx) = mpsc::channel::<TunnelMsg>(128);
@@ -746,7 +800,7 @@ async fn run_authenticated_session<S: AsyncRead + AsyncWrite + Unpin + Send + 's
                     let _ = out_tx.try_send(f);
                 }
             }
-            Ok((src_id, cmsg)) = chat_rx.recv() => {
+            Ok((src_id, cmsg)) = chat_rx.recv(), if policy.allows_channel(ChannelId::Comms) => {
                 if src_id == conn_id { continue; }
                 let ghost = matches!(cmsg, CommsMsg::GhostCursor { .. });
                 let allowed = if ghost { *mode != SessionMode::FileTransfer } else { policy.permissions.text_chat };
@@ -830,7 +884,7 @@ async fn run_authenticated_session<S: AsyncRead + AsyncWrite + Unpin + Send + 's
                             }
                             _ => {}
                         }
-                        if let Some(frame) = ipc_to_wire_frame(&msg) {
+                        if let Some(frame) = ipc_to_wire_frame(&msg) && policy.allows_channel(frame.channel) {
                             if frame.channel == ChannelId::VideoTiles && frame.flags & FLAG_URGENT != 0 {
                                 let _ = out_tx.send(frame).await;
                             } else {
@@ -1072,6 +1126,10 @@ async fn dispatch_client_frame(
     system_audio: &mut SystemAudioState,
     video_feedback: &mut VideoFeedback,
 ) -> Result<(), String> {
+    if !policy.allows_channel(frame.channel) {
+        send_control_error(out_tx, "This account cannot use that feature.");
+        return Ok(());
+    }
     match frame.channel {
         ChannelId::AuthControl => {
             let msg: ControlMsg = unpack_message(&frame).map_err(|e| e.to_string())?;
@@ -1127,7 +1185,7 @@ async fn dispatch_client_frame(
                 ControlMsg::RequestControl | ControlMsg::SessionModeSwitch { mode: SessionMode::FullControl }
                     if *mode == SessionMode::ViewOnly =>
                 {
-                    if policy.force_view_only || !policy.permissions.allows_mode(SessionMode::FullControl) {
+                    if policy.force_view_only || !policy.allows_mode(SessionMode::FullControl) {
                         send_control_error(out_tx, "Host does not allow Full Control.");
                         return Ok(());
                     }
@@ -1147,7 +1205,7 @@ async fn dispatch_client_frame(
                 ControlMsg::SessionModeSwitch { mode: SessionMode::ViewOnly }
                     if *mode == SessionMode::FullControl =>
                 {
-                    if !policy.permissions.allows_mode(SessionMode::ViewOnly) {
+                    if !policy.allows_mode(SessionMode::ViewOnly) {
                         send_control_error(out_tx, "Host does not allow View Only.");
                         return Ok(());
                     }

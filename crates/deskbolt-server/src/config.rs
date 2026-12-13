@@ -106,6 +106,8 @@ pub struct ServerConfig {
     pub bind_addr: String,
     pub port: u16,
     pub password_hash: Option<String>,
+    pub users: Vec<crate::accounts::UserConfig>,
+    pub(crate) authorized_keys_path: PathBuf,
     pub single_controller_lock: bool,
     pub cert_path: PathBuf,
     pub key_path: PathBuf,
@@ -141,6 +143,8 @@ impl ServerConfig {
             bind_addr: "0.0.0.0".to_string(),
             port: DEFAULT_PORT,
             password_hash: None,
+            users: Vec::new(),
+            authorized_keys_path: data_dir.join("authorized_keys"),
             single_controller_lock: false,
             cert_path: certs.join("server.crt.pem"),
             key_path: certs.join("server.key.pem"),
@@ -173,7 +177,17 @@ impl ServerConfig {
     /// Parses simple key=value TOML subset without requiring an external parser crate.
     pub fn parse_toml(text: &str, data_dir: &Path) -> Result<Self, String> {
         let mut cfg = Self::for_dir(data_dir);
-        for (line_idx, raw_line) in text.lines().enumerate() {
+        let user_offset = text.split_inclusive('\n').scan(0, |offset, line| {
+            let start = *offset;
+            *offset += line.len();
+            Some((start, line))
+        }).find_map(|(start, line)| line.trim_start().starts_with("[[users]]").then_some(start));
+        let (flat, users) = user_offset.map_or((text, ""), |offset| text.split_at(offset));
+        if !users.is_empty() {
+            cfg.users = toml::from_str::<crate::accounts::UserList>(users)
+                .map_err(|_| "Invalid account configuration. Check the [[users]] entries.")?.users;
+        }
+        for (line_idx, raw_line) in flat.lines().enumerate() {
             let line = raw_line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -273,7 +287,7 @@ impl ServerConfig {
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
-        format!(
+        let mut text = format!(
             "# DeskBolt Host Configuration\n\
              bind_addr = \"{}\"\n\
              port = {}\n\
@@ -349,7 +363,12 @@ impl ServerConfig {
             self.clipboard_max_bytes.min(MAX_CLIPBOARD_BYTES),
             self.capture_cursor,
             self.curtain_on_control,
-        )
+        );
+        if !self.users.is_empty() {
+            let accounts = crate::accounts::UserList { users: self.users.clone() };
+            text.push_str(&toml::to_string(&accounts).expect("account settings can be serialized"));
+        }
+        text
     }
 
     pub fn load_or_default(data_dir: &Path) -> Result<Self, String> {
@@ -381,15 +400,7 @@ impl ServerConfig {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| "host password is not configured; run deskbolt-server --set-password".to_string())?;
 
-        let decoded_str = if let Some(hex_blob) = raw.strip_prefix("dpapi:") {
-            let cipher = decode_hex(hex_blob)?;
-            let plain = dpapi_unprotect_machine(&cipher)?;
-            String::from_utf8(plain).map_err(|_| "corrupt DPAPI credential UTF-8".to_string())?
-        } else {
-            raw.to_string()
-        };
-
-        StoredCredential::decode_string(&decoded_str).map_err(|e| e.to_string())
+        decode_stored_credential(raw)
     }
 
     pub fn set_password_bytes(&mut self, password: &[u8]) -> Result<(), String> {
@@ -593,8 +604,10 @@ fn run_set_password_with_env(
 }
 
 /// Runtime enforcement policy derived from `ServerConfig`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ServerPolicy {
+    pub(crate) accounts: std::sync::Arc<crate::accounts::Directory>,
+    pub(crate) access: Option<crate::accounts::Access>,
     pub single_controller_lock: bool,
     pub ip_allowlist: Vec<String>,
     pub ip_blocklist: Vec<String>,
@@ -620,6 +633,8 @@ pub struct ServerPolicy {
 impl ServerPolicy {
     pub fn from_config(cfg: &ServerConfig) -> Self {
         Self {
+            accounts: Default::default(),
+            access: None,
             single_controller_lock: cfg.single_controller_lock,
             ip_allowlist: cfg.ip_allowlist.clone(),
             ip_blocklist: cfg.ip_blocklist.clone(),
@@ -643,6 +658,14 @@ impl ServerPolicy {
         }
     }
 
+    pub(crate) fn allows_channel(&self, channel: deskbolt_proto::ChannelId) -> bool {
+        self.access.as_ref().is_none_or(|access| access.allows(channel))
+    }
+
+    pub(crate) fn allows_mode(&self, mode: SessionMode) -> bool {
+        self.permissions.allows_mode(mode) && self.access.as_ref().is_none_or(|access| access.allows_mode(mode))
+    }
+
     #[cfg(any(test, all(feature = "dev-mcp", not(target_os = "android"))))]
     pub(crate) fn os_prompts_enabled(&self) -> bool {
         !self.suppress_os_prompts
@@ -656,6 +679,8 @@ impl ServerPolicy {
     #[cfg(any(test, all(feature = "dev-mcp", not(target_os = "android"))))]
     pub(crate) fn for_test(single_controller_lock: bool) -> Self {
         Self {
+            accounts: Default::default(),
+            access: None,
             single_controller_lock,
             ip_allowlist: Vec::new(),
             ip_blocklist: Vec::new(),
@@ -677,6 +702,18 @@ impl ServerPolicy {
             suppress_os_prompts: true,
         }
     }
+}
+
+pub(crate) fn decode_stored_credential(raw: &str) -> Result<StoredCredential, String> {
+    let decoded_str = if let Some(hex_blob) = raw.strip_prefix("dpapi:") {
+        let cipher = decode_hex(hex_blob)?;
+        let plain = dpapi_unprotect_machine(&cipher)?;
+        String::from_utf8(plain).map_err(|_| "corrupt DPAPI credential UTF-8".to_string())?
+    } else {
+        raw.to_string()
+    };
+
+    StoredCredential::decode_string(&decoded_str).map_err(|e| e.to_string())
 }
 
 fn parse_bool(v: &str, line: usize) -> Result<bool, String> {

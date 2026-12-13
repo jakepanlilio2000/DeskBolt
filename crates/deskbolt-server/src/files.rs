@@ -60,6 +60,74 @@ pub fn validate_remote_path(raw: &str) -> Result<PathBuf, String> {
     Ok(p.to_path_buf())
 }
 
+// Authorize every component, including directory junctions and upload sidecars.
+async fn within_roots(roots: &[PathBuf], path: &Path, mutate: bool) -> bool {
+    let Some(root) = roots.iter().find(|root| path.starts_with(root)) else { return false };
+    if mutate && roots.iter().any(|root| root.starts_with(path)) {
+        return false;
+    }
+    let mut current = root.clone();
+    for part in std::iter::once(None).chain(path.strip_prefix(root).unwrap().components().map(Some)) {
+        if let Some(part) = part {
+            let name = part.as_os_str().to_string_lossy();
+            if name.contains(':') || name.ends_with(['.', ' ']) { return false; }
+            current.push(part);
+        }
+        match fs::symlink_metadata(&current).await {
+            Ok(metadata) => {
+                if metadata.is_symlink() { return false; }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    if metadata.file_attributes() & 0x400 != 0 { return false; }
+                }
+            }
+            Err(e) if part.is_some() && e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+async fn scoped_response(roots: &[PathBuf], msg: &FileTransferMsg) -> Option<FileTransferMsg> {
+    use FileTransferMsg::*;
+    let error = Some("Access outside the permitted folders is denied.".to_owned());
+    let permitted = async |raw: &str, mutate| match validate_remote_path(raw) {
+        Ok(path) => within_roots(roots, &path, mutate).await,
+        Err(_) => false,
+    };
+    Some(match msg {
+        ListRootsReq => ListRootsResp { roots: roots.iter().map(|root| DriveEntry {
+            letter: root.to_string_lossy().into_owned(), label: String::new(), free_bytes: 0, total_bytes: 0,
+        }).collect() },
+        ListDirReq { path } if !permitted(path, false).await =>
+            ListDirResp { path: path.clone(), entries: Vec::new(), error },
+        MkdirReq { path } if !permitted(path, true).await => MkdirResp { ok: false, error },
+        DeleteReq { path, .. } if !permitted(path, true).await => DeleteResp { ok: false, error },
+        RenameReq { from_path, to_path } if !permitted(from_path, true).await || !permitted(to_path, true).await =>
+            RenameResp { ok: false, error },
+        HashTreeReq { root, .. } if !permitted(root, false).await =>
+            HashTreeResp { root: root.clone(), entries: Vec::new(), next_cursor: None, error },
+        TailChunkReq { path, offset, .. } if !permitted(path, false).await =>
+            TailChunkResp { path: path.clone(), next_offset: *offset, data: Vec::new(), truncated: false, error },
+        TransferStart { transfer_id, direction, remote_path, .. } => {
+            if let Ok(path) = transfer_path(*direction, remote_path)
+                && within_roots(roots, &path, true).await
+                && (*direction == TransferDir::Download || (
+                    permitted(&format!("{}.part", path.display()), true).await &&
+                    permitted(&format!("{}.part.meta", path.display()), true).await))
+            {
+                return None;
+            }
+            TransferStartAck {
+                transfer_id: *transfer_id, accepted: false, exists: false, existing_size: 0,
+                existing_modified_unix: 0, resume_offset: 0, prefix_sha256: None, error,
+            }
+        }
+        _ => return None,
+    })
+}
+
 struct ActiveDownload {
     path: PathBuf,
     transfer_id: u64,
@@ -74,6 +142,7 @@ struct ActiveDownload {
 
 /// Stateful per-session handler for Channel `0x05` FileTransfer operations.
 pub struct FileSessionHandler {
+    roots: Option<Vec<PathBuf>>,
     part_ttl_hours: u64,
     uploads: HashMap<u64, PartialFile>,
     downloads: HashMap<u64, ActiveDownload>,
@@ -91,7 +160,12 @@ impl FileSessionHandler {
     }
 
     pub fn with_part_ttl(part_ttl_hours: u64) -> Self {
+        Self::with_policy(part_ttl_hours, None)
+    }
+
+    pub(crate) fn with_policy(part_ttl_hours: u64, roots: Option<Vec<PathBuf>>) -> Self {
         Self {
+            roots,
             part_ttl_hours,
             uploads: HashMap::new(),
             downloads: HashMap::new(),
@@ -109,6 +183,11 @@ impl FileSessionHandler {
 
     /// Processes a single incoming `FileTransferMsg`, returning zero or more immediate response messages.
     pub async fn handle_message(&mut self, msg: FileTransferMsg) -> Vec<FileTransferMsg> {
+        if let Some(roots) = &self.roots
+            && let Some(response) = scoped_response(roots, &msg).await
+        {
+            return vec![response];
+        }
         match msg {
             FileTransferMsg::ListRootsReq => {
                 vec![FileTransferMsg::ListRootsResp {
@@ -785,6 +864,26 @@ mod tests {
     use ring::digest::{SHA256, digest};
 
     use super::*;
+
+    #[tokio::test]
+    async fn rbac_scopes_paths_and_both_sides_of_renames() {
+        let root = std::env::temp_dir().join(format!("db-scope-{}", std::process::id()));
+        fs::create_dir_all(&root).await.unwrap();
+        let roots = [root.clone()];
+        let child = root.join("child");
+        let outside = root.with_extension("other");
+        assert!(within_roots(&roots, &child, true).await);
+        assert!(!within_roots(&roots, &root, true).await);
+        assert!(!within_roots(&roots, &outside, false).await);
+        for (from, to) in [(&child, &outside), (&outside, &child)] {
+            let request = FileTransferMsg::RenameReq {
+                from_path: from.display().to_string(), to_path: to.display().to_string(),
+            };
+            assert!(matches!(scoped_response(&roots, &request).await,
+                Some(FileTransferMsg::RenameResp { ok: false, .. })));
+        }
+        fs::remove_dir(root).await.unwrap();
+    }
 
     #[test]
     fn path_traversal_and_unc_rejected() {

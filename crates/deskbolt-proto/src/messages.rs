@@ -58,6 +58,15 @@ pub struct ViewerPresence {
     pub controlling: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AccountMethod { Password, Ed25519 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum AccountProof {
+    Password([u8; 32]),
+    Ed25519([[u8; 32]; 2]),
+}
+
 /// Channel `0x01` authentication, session lifecycle, and control messages.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ControlMsg {
@@ -144,6 +153,12 @@ pub enum ControlMsg {
     RequestControl,
     HandOffControl { viewer: u64, approved: bool },
     ControlRequestResult { message: String },
+    AccountRequired,
+    AccountHello {
+        proto_version: u16, client_nonce: [u8; 32], requested_mode: SessionMode,
+        username: String, method: AccountMethod, video_decoders: crate::video_pipeline::VideoCapabilities,
+    },
+    AccountAuth { proof: AccountProof, totp: Option<String> },
 }
 
 /// Screen region copied from `(src_x, src_y)` to `(dst_x, dst_y)` before dirty tiles paint.

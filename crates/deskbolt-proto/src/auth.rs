@@ -47,6 +47,26 @@ pub fn derive_auth_key(
     Ok(key)
 }
 
+/// Binds an account-key proof to one connection and one requested mode.
+pub fn account_key_transcript(
+    username: &str, mode: crate::SessionMode, client_nonce: &[u8; NONCE_LEN],
+    server_nonce: &[u8; NONCE_LEN], fingerprint: &[u8; 32],
+) -> Vec<u8> {
+    let mut transcript = b"DeskBolt account key proof v1".to_vec();
+    transcript.extend_from_slice(&(username.len() as u64).to_be_bytes());
+    transcript.extend_from_slice(username.as_bytes());
+    transcript.push(mode as u8);
+    transcript.extend_from_slice(client_nonce);
+    transcript.extend_from_slice(server_nonce);
+    transcript.extend_from_slice(fingerprint);
+    transcript
+}
+
+pub fn verify_account_key(public_key: &[u8; 32], transcript: &[u8], signature: &[u8; 64]) -> bool {
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public_key)
+        .verify(transcript, signature).is_ok()
+}
+
 /// Persisted server credential material encoded as `$deskbolt-v1$m=...,t=...,p=...$<salt_hex>$<key_hex>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredCredential {
@@ -382,5 +402,29 @@ mod tests {
         assert_eq!(custom.record_failure(v4, t0), 0);
         assert_eq!(custom.record_failure(v4, t0), 90);
         assert!(matches!(custom.check(v4, t0), Err(90)));
+    }
+}
+
+#[cfg(test)]
+mod account_tests {
+    use super::*;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    #[test]
+    fn account_key_signature_cannot_be_reused_for_another_account_mode_or_session() {
+        let private = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        let key = Ed25519KeyPair::from_pkcs8(private.as_ref()).unwrap();
+        let public: [u8; 32] = key.public_key().as_ref().try_into().unwrap();
+        let make = |name, mode, nonce| account_key_transcript(name, mode, &[1; NONCE_LEN], &[nonce; NONCE_LEN], &[3; 32]);
+        let original = make("operator", crate::SessionMode::ViewOnly, 2);
+        let signature: [u8; 64] = key.sign(&original).as_ref().try_into().unwrap();
+        assert!(verify_account_key(&public, &original, &signature));
+        for transcript in [
+            make("admin", crate::SessionMode::ViewOnly, 2),
+            make("operator", crate::SessionMode::FullControl, 2),
+            make("operator", crate::SessionMode::ViewOnly, 9),
+        ] {
+            assert!(!verify_account_key(&public, &transcript, &signature));
+        }
     }
 }
