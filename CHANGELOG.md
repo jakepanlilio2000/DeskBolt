@@ -2,6 +2,11 @@
 
 Each release lists the project commits included since the previous release.
 
+## 0.1.1-beta4
+
+- fix(android): keep the address book usable on portrait screens (`707b123`)
+- fix(android): render the viewer on the activity EGL surface (`910fdc9`)
+
 ## 0.1.1-beta3
 
 - docs(viewer): explain workspace, wake, editing and mobile controls (`285d3ed`)

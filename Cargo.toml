@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.1-beta3"
+version = "0.1.1-beta4"
 edition = "2024"
 license = "MPL-2.0"
 authors = ["StackSync Solutions <jakepanlilio2000>"]
