@@ -1510,6 +1510,21 @@ impl DeskBoltViewerApp {
                             }
                         }
                     });
+                    #[cfg(not(target_os = "android"))]
+                    if let Some(addr) = crate::gateway::address() {
+                        if let Some(share) = &s.gateway {
+                            if ui.button("Open browser").clicked() { ui.ctx().open_url(egui::OpenUrl::new_tab(share.url.clone())); }
+                            if ui.button("Stop sharing").clicked() { s.gateway = None; }
+                        } else if ui.add_enabled(connected, egui::Button::new("Share in browser")).clicked() {
+                            match crate::gateway::Share::start(addr, &self.runtime, s.latest_frame.clone()) {
+                                Ok(share) => {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(share.url.clone()));
+                                    s.gateway = Some(share);
+                                }
+                                Err(error) => s.status_banner = error.to_string(),
+                            }
+                        }
+                    }
                     let label = if s.recording { "Stop Recording" } else { "Record Session" };
                     if ui.add_enabled(connected && !s.recording_pending, egui::Button::new(label)).clicked() {
                         if s.recording {

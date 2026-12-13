@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DeskBolt · View only</title>
+<style>body{background:#10171f;color:#eef3fa;font:16px system-ui;margin:0;display:grid;place-items:center;height:100vh}canvas{max-width:100vw;max-height:100vh}p{position:fixed;top:0;padding:.5rem 1rem;background:#142436;border-radius:1rem}</style>
+<canvas aria-label="Remote desktop"></canvas><p>Waiting for the first frame…</p>
+<script>
+const token=location.hash.slice(1), statusLine=document.querySelector("p"), canvas=document.querySelector("canvas");
+history.replaceState(null,"","/");
+if(!/^[a-f0-9]{64}$/.test(token)) statusLine.textContent="Open the session from the viewer.";
+else {
+ const ws=new WebSocket("ws://"+location.host+"/screen", "view-"+token);
+ ws.binaryType="arraybuffer";
+ ws.onmessage=async ({data})=>{
+   const decoder=window.ImageDecoder ? new ImageDecoder({data,type:"image/png"}) : null;
+   const img=decoder ? (await decoder.decode()).image : await createImageBitmap(new Blob([data],{type:"image/png"}));
+   if(ws.readyState===WebSocket.OPEN) {
+    canvas.width=img.displayWidth||img.width; canvas.height=img.displayHeight||img.height;
+    canvas.getContext("2d").drawImage(img,0,0);statusLine.hidden=true;
+   }
+   img.close();decoder?.close();
+ };
+ ws.onclose=()=>{canvas.width=0;statusLine.hidden=false;statusLine.textContent="Sharing ended."};
+}
+</script></html>

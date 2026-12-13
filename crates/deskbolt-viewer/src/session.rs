@@ -320,6 +320,8 @@ type SharedVideoStats = Arc<Mutex<crate::quality_hud::VideoQualityStats>>;
 
 /// Live connection handle shared between UI tabs and background Tokio networking.
 pub struct ViewerSession {
+    #[cfg(not(target_os = "android"))]
+    pub(crate) gateway: Option<crate::gateway::Share>,
     pub(crate) host_id: Option<i64>,
     pub quality_hud: bool,
     pub video_stats: SharedVideoStats,
@@ -451,6 +453,8 @@ impl ViewerSession {
 
         Self {
             id,
+            #[cfg(not(target_os = "android"))]
+            gateway: None,
             host_id: target.host_id,
             quality_hud: false,
             video_stats,
@@ -571,6 +575,8 @@ impl ViewerSession {
                 SessionUiEvent::PhaseChanged(p) => {
                     self.phase = p.clone();
                     if !matches!(p, ConnectionPhase::Connected) {
+                        #[cfg(not(target_os = "android"))]
+                        { self.gateway = None; }
                         self.file_transfer.remote_hash_pending = false;
                         self.typing_clipboard = false;
                         self.system_audio_active = false;

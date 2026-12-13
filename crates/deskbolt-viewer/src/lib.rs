@@ -18,6 +18,8 @@ pub mod shortcuts;
 pub mod terminal;
 mod typing;
 pub mod ui;
+#[cfg(not(target_os = "android"))]
+mod gateway;
 
 use deskbolt_proto::SessionMode;
 use tracing_subscriber::EnvFilter;
