@@ -3,6 +3,7 @@ resolver = "2"
 exclude = ["tools/render-icon"]
 members = [
     "crates/deskbolt-cli",
+    "crates/deskbolt-pkg-builder",
     "crates/deskbolt-proto",
     "crates/deskbolt-relay",
     "crates/deskbolt-server",
