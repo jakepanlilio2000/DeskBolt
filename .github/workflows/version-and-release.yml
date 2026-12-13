@@ -247,6 +247,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ steps.rel.outputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Build Windows x64 archive & NSIS installer
         if: matrix.platform == 'windows'
@@ -418,7 +420,7 @@ jobs:
         if: matrix.platform == 'android'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends nasm clang cmake unzip
+          sudo apt-get install -y --no-install-recommends nasm clang cmake unzip ninja-build
           export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           export ANDROID_SDK_ROOT="${ANDROID_HOME}"
           sudo chown -R "$USER:$USER" "${ANDROID_HOME}" || true
@@ -445,6 +447,8 @@ jobs:
       - name: Sign and verify the Android release APK
         if: matrix.platform == 'android'
         env:
+          RELEASE_VERSION: ${{ steps.rel.outputs.version }}
+          SIGNER_SHA256: a2d138448ee2edd8edce71782aac4f4077f417aabdf0d89d1b7dc1c8641a5894
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -454,10 +458,23 @@ jobs:
           export ANDROID_KEYSTORE_FILE="$(mktemp "$RUNNER_TEMP/deskbolt-signing.XXXXXX.jks")"
           trap 'rm -f -- "$ANDROID_KEYSTORE_FILE"' EXIT
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_FILE"
+          unset ANDROID_KEYSTORE_BASE64
+          code="$(git rev-list --count HEAD)"
+          [[ "$code" -gt 1 && "$code" -le 2100000000 ]]
           cd android
-          gradle --no-daemon assembleRelease -PdeskboltVersionName="${{ steps.rel.outputs.version }}"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify app/build/outputs/apk/release/app-release.apk
-          unzip -Z1 app/build/outputs/apk/release/app-release.apk > "$RUNNER_TEMP/apk-entries.txt"
+          gradle --no-daemon assembleRelease -PdeskboltVersionName="$RELEASE_VERSION" -PdeskboltVersionCode="$code"
+          unset ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          apk=app/build/outputs/apk/release/app-release.apk
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          "$tools/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/apk-cert.txt"
+          grep -Fixq "Signer #1 certificate SHA-256 digest: $SIGNER_SHA256" "$RUNNER_TEMP/apk-cert.txt" || {
+            echo "::error::Android signing certificate differs from the registered release identity"
+            exit 1
+          }
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/apk-badging.txt"
+          grep -Fq "package: name='com.stacksync.deskbolt' versionCode='$code' versionName='$RELEASE_VERSION'" "$RUNNER_TEMP/apk-badging.txt"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/apk-entries.txt"
           for abi in arm64-v8a x86_64; do
             for lib in libdeskbolt_server_lib.so libdeskbolt_viewer_lib.so libc++_shared.so; do
               grep -Fxq "lib/$abi/$lib" "$RUNNER_TEMP/apk-entries.txt" || {
@@ -466,7 +483,7 @@ jobs:
               }
             done
           done
-          cp app/build/outputs/apk/release/app-release.apk "../DeskBolt-${{ steps.rel.outputs.tag }}-android.apk"
+          cp "$apk" "../DeskBolt-v$RELEASE_VERSION-android.apk"
 
       - uses: actions/upload-artifact@v4
         with:
