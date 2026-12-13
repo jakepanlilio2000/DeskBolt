@@ -11,7 +11,7 @@ mod desktop_dir;
 pub use desktop_dir::desktop_dir;
 
 #[cfg(target_os = "windows")]
-mod windows;
+pub(crate) mod windows;
 #[cfg(target_os = "windows")]
 mod windows_cursor;
 #[cfg(target_os = "windows")]
@@ -287,7 +287,7 @@ pub fn start_tray_icon(
 
 static DISCONNECT_VIEWERS: std::sync::OnceLock<watch::Sender<u64>> = std::sync::OnceLock::new();
 
-fn disconnect_signal() -> &'static watch::Sender<u64> {
+pub(crate) fn disconnect_signal() -> &'static watch::Sender<u64> {
     DISCONNECT_VIEWERS.get_or_init(|| watch::channel(0).0)
 }
 

@@ -669,6 +669,15 @@ pub fn start_tray_icon(
     shutdown_rx: watch::Receiver<bool>,
     shutdown_tx: watch::Sender<bool>,
 ) -> Option<std::thread::JoinHandle<()>> {
+    start_host_tray(shutdown_rx, shutdown_tx, None)
+}
+
+pub(crate) fn start_host_tray(
+    shutdown_rx: watch::Receiver<bool>,
+    shutdown_tx: watch::Sender<bool>,
+    window: Option<crate::host_window::WindowLink>,
+) -> Option<std::thread::JoinHandle<()>> {
+    use crate::host_window::Action;
     use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::Shell::{
         NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
@@ -687,6 +696,40 @@ pub fn start_tray_icon(
     Some(std::thread::spawn(move || unsafe {
         struct TrayCtx {
             shutdown_tx: watch::Sender<bool>,
+            window: Option<crate::host_window::WindowLink>,
+            restart: u32,
+            icon: NOTIFYICONDATAW,
+        }
+
+        impl TrayCtx {
+            fn dispatch(&self, command: isize) {
+                if let Some(gui) = self.window.as_ref() {
+                    let action = match command {
+                        1000 => Action::Open,
+                        CMD_SETTINGS => Action::Settings,
+                        1003 => Action::Disconnect,
+                        1004 => Action::Stop,
+                        CMD_EXIT => Action::Exit,
+                        _ => return,
+                    };
+                    gui.send(action);
+                } else {
+                    match command {
+                        CMD_SETTINGS | 1000 => {
+                            if let Ok(exe) = std::env::current_exe() {
+                                let _ = std::process::Command::new(exe).arg("--settings").spawn();
+                            }
+                        }
+                        1003 => super::disconnect_signal().send_modify(|epoch| *epoch = epoch.wrapping_add(1)),
+                        CMD_EXIT => {let _ = self.shutdown_tx.send(true);}
+                        _ => {}
+                    }
+                }
+            }
+            fn add_icon(&self) {
+                let ready = unsafe { Shell_NotifyIconW(NIM_ADD, &self.icon).as_bool() };
+                if let Some(link) = &self.window { link.set_ready(ready); }
+            }
         }
         unsafe extern "system" fn tray_wnd_proc(
             hwnd: HWND,
@@ -703,52 +746,35 @@ pub fn start_tray_icon(
                     SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
                     return LRESULT(0);
                 }
-                if msg == WM_TRAY {
-                    let ev = lparam.0 as usize;
-                    if ev == WM_LBUTTONDBLCLK {
-                        if let Ok(exe) = std::env::current_exe() {
-                            let _ = std::process::Command::new(exe).arg("--settings").spawn();
-                        }
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const TrayCtx;
+                if let Some(tray) = ptr.as_ref() {
+                    if msg != 0 && msg == tray.restart {
+                        tray.add_icon();
                         return LRESULT(0);
                     }
-                    if ev == WM_RBUTTONUP {
-                        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut TrayCtx;
-                        if let Ok(menu) = CreatePopupMenu() {
-                            let settings_w = win32_util::to_wide_null("Server Settings...");
-                            let exit_w = win32_util::to_wide_null("Stop Host");
-                            let _ = AppendMenuW(
-                                menu,
-                                MF_STRING,
-                                CMD_SETTINGS as usize,
-                                windows::core::PCWSTR(settings_w.as_ptr()),
-                            );
-                            let _ = AppendMenuW(
-                                menu,
-                                MF_STRING,
-                                CMD_EXIT as usize,
-                                windows::core::PCWSTR(exit_w.as_ptr()),
-                            );
+                    if msg == WM_TRAY {
+                        let ev = lparam.0 as usize;
+                        if ev == WM_LBUTTONDBLCLK {
+                            tray.dispatch(1000);
+                        } else if ev == WM_RBUTTONUP && let Ok(menu) = CreatePopupMenu() {
+                            for (id, text) in [
+                                (1000, "Open DeskBolt Host"),
+                                (CMD_SETTINGS, "Settings…"),
+                                (1003, "Disconnect All"),
+                                (1004, "Stop Sharing"),
+                                (CMD_EXIT, "Exit Host"),
+                            ] {
+                                if tray.window.is_none() && matches!(id, 1000 | 1004) {continue;}
+                                let label = win32_util::to_wide_null(text);
+                                let _ = AppendMenuW(menu, MF_STRING, id as usize, windows::core::PCWSTR(label.as_ptr()));
+                            }
                             let mut pt = POINT::default();
                             let _ = GetCursorPos(&mut pt);
                             let _ = SetForegroundWindow(hwnd);
-                            let chosen = TrackPopupMenu(
-                                menu,
-                                TPM_RETURNCMD | TPM_BOTTOMALIGN,
-                                pt.x,
-                                pt.y,
-                                Some(0),
-                                hwnd,
-                                None,
-                            );
+                            let chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_BOTTOMALIGN,
+                                pt.x, pt.y, Some(0), hwnd, None);
                             let _ = DestroyMenu(menu);
-                            if chosen.0 as isize == CMD_SETTINGS
-                                && let Ok(exe) = std::env::current_exe()
-                            {
-                                let _ = std::process::Command::new(exe).arg("--settings").spawn();
-                            } else if chosen.0 as isize == CMD_EXIT && !ptr.is_null() {
-                                let _ = (*ptr).shutdown_tx.send(true);
-                                PostQuitMessage(0);
-                            }
+                            tray.dispatch(chosen.0 as isize);
                         }
                         return LRESULT(0);
                     }
@@ -771,7 +797,11 @@ pub fn start_tray_icon(
         };
         RegisterClassW(&wc);
 
-        let ctx_ptr = Box::into_raw(Box::new(TrayCtx { shutdown_tx }));
+        let ctx_ptr = Box::into_raw(Box::new(TrayCtx {
+            shutdown_tx, window,
+            restart: windows::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW(w!("TaskbarCreated")),
+            icon: NOTIFYICONDATAW::default(),
+        }));
         if let Ok(hwnd) = CreateWindowExW(
             Default::default(),
             class_name,
@@ -802,7 +832,8 @@ pub fn start_tray_icon(
             let tip: Vec<u16> = "DeskBolt Host".encode_utf16().collect();
             let n = tip.len().min(nid.szTip.len().saturating_sub(1));
             nid.szTip[..n].copy_from_slice(&tip[..n]);
-            let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+            (*ctx_ptr).icon = nid;
+            (*ctx_ptr).add_icon();
 
             let stopper_hwnd = hwnd.0 as usize;
             let stop_watcher = std::thread::spawn(move || {
@@ -821,7 +852,9 @@ pub fn start_tray_icon(
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+            if let Some(link) = &(*ctx_ptr).window { link.set_ready(false); }
+            let _ = (*ctx_ptr).shutdown_tx.send(true);
+            let _ = Shell_NotifyIconW(NIM_DELETE, &(*ctx_ptr).icon);
             let _ = DestroyWindow(hwnd);
             let _ = stop_watcher.join();
         }

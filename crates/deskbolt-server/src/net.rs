@@ -117,6 +117,8 @@ pub async fn run_tcp_server(
             listener.local_addr().map_err(|e| e.to_string())?, &sha256_fingerprint(&cert_der),
         )?)
     } else { None };
+    #[cfg(target_os = "windows")]
+    let _listening = crate::host_window::Activity::listener();
     info!("DeskBolt server listening on {bind_target} (TLS 1.3)");
     serve_listener_with_policy(
         listener,
@@ -326,6 +328,8 @@ async fn handle_connection(
     drop(preauth_permit);
     let policy = Arc::new(effective_policy);
 
+    #[cfg(target_os = "windows")]
+    let _viewer = crate::host_window::Activity::viewer();
     info!(%peer, ?mode, "Viewer authenticated");
     log_audit_event(
         policy.audit_log_path.as_deref(),

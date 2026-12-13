@@ -1735,6 +1735,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "pipewire",
  "portable-pty",
+ "raw-window-handle",
  "ring",
  "rmcp",
  "rustls",

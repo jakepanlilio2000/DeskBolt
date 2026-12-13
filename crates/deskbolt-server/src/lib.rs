@@ -1,6 +1,8 @@
 #[cfg(target_os = "windows")]
 mod service;
 #[cfg(target_os = "windows")]
+mod host_window;
+#[cfg(target_os = "windows")]
 mod win32_util;
 
 pub mod agent;
@@ -52,6 +54,14 @@ pub fn cli_main() -> i32 {
     let _ = tracing_subscriber::fmt().with_env_filter(filter).with_target(false).try_init();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(target_os = "windows")]
+    if args.is_empty() || args == ["--settings"] {
+        // A desktop launch owns its window. CLI actions keep their caller's console.
+        unsafe { let _ = windows::Win32::System::Console::FreeConsole(); }
+        if args.is_empty() {
+            return report_result(host_window::run());
+        }
+    }
     if args.is_empty() || args == ["--service"] {
         if let Err(e) = run_service_dispatcher() {
             if args.is_empty() {
@@ -163,6 +173,13 @@ pub fn run_inprocess_server_mode() -> Result<(), String> {
 }
 
 fn run_foreground(invitation: Option<(String, String)>) -> Result<(), String> {
+    run_managed(invitation, None)
+}
+
+fn run_managed(
+    invitation: Option<(String, String)>,
+    controls: Option<(watch::Sender<bool>, watch::Receiver<bool>)>,
+) -> Result<(), String> {
     startup_permission_check();
     let data_dir = default_data_dir();
     let cfg = ServerConfig::load_or_default(&data_dir)?;
@@ -180,13 +197,13 @@ fn run_foreground(invitation: Option<(String, String)>) -> Result<(), String> {
     );
 
     }
-    let show_tray = cfg.show_tray_icon;
+    let show_tray = controls.is_none() && cfg.show_tray_icon;
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("tokio init: {e}"))?;
 
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let (shutdown_tx, shutdown_rx) = controls.unwrap_or_else(|| watch::channel(false));
     #[cfg(target_os = "macos")]
     let ui_channels = (shutdown_rx.clone(), shutdown_tx.clone());
     let run = async move {

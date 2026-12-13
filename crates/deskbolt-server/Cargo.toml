@@ -55,6 +55,7 @@ tempfile = { version = "3", optional = true }
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { workspace = true, features = ["Win32_Devices_Display"] }
 windows-service = { workspace = true }
+raw-window-handle = "0.6"
 dxgi-capture-rs = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
