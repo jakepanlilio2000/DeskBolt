@@ -21,7 +21,7 @@ Self-hosted remote desktop, file transfer, and system administration for Windows
 - **Remote desktop.** Control a remote computer, view its screen, or open a file-only session. Choose one display, stitch **All Screens** into one canvas, or open separate desktop windows with **Pop Out Displays**. Synchronize the clipboard over the same encrypted connection. Record desktop sessions locally for replay and share control between connected operators. Supported devices accelerate motion video and fall back to bundled codecs when needed. Open **Quality HUD** in the session toolbar to see latency, render rate, codec, bandwidth, decode time, and recent frame drops.
 - **Terminal access.** Open an interactive host shell, connect to SSH and serial devices, reuse command snippets, and run a command on multiple saved hosts.
 - **Files and logs.** Browse and transfer files, resume interrupted copies, compare directories with exclusion rules, edit remote text files, and follow live logs. Transfers use SHA-256 verification.
-- **Network and system administration.** Forward TCP ports, troubleshoot connectivity, and inspect remote systems, processes, and services.
+- **Network and system administration.** Discover nearby hosts, connect through your own relay or a saved jump host, forward TCP ports, and inspect remote processes and services.
 - **Session communications.** Exchange text messages, send desktop alerts, and talk with echo cancellation and noise suppression. Use **System Audio** in the session toolbar to hear host playback with its own volume and mute controls.
 - **Power and hardware control.** Restart or shut down an authorized host, send Wake-on-LAN, or use the BIOS console and network boot on compatible hardware.
 
@@ -35,6 +35,24 @@ System audio is off by default. Enable **Allow System Audio Forwarding** in the 
 Install the **Host** on the computer you want to reach and the **Viewer** on the device you will use to connect. Set a host password, then add the host's IP address or DNS name in the viewer. Allow inbound TCP port **4899** on the host firewall if you use the default port.
 
 The first connection shows the host certificate's SHA-256 fingerprint. Confirm it with the host administrator before accepting it. DeskBolt saves the approved fingerprint locally and alerts you if it changes.
+
+### Connection options
+
+- **Nearby hosts** — Set `mdns = true` in the host's `config.toml`, restart it, and choose **Find nearby hosts** in Quick Connect. The list shows private IPv4 addresses and the host OS. Hover for the advertised fingerprint. Verify the actual fingerprint separately.
+- **QUIC** — Set `quic = true` on the host, allow UDP on its configured port, and enter `quic://hostname` in Quick Connect. Ordinary hostnames still use TCP.
+- **Jump host** — Choose a saved desktop connection under **Jump host** in connection properties. Connect each intermediate tab first and leave it open. The host must permit tunnels. Each destination has its own certificate and sign-in.
+- **Restart** — After a host accepts a restart, leave the tab open. The viewer retries with increasing delays. Select **Cancel** to stop or **Send wake packet** to use the wake settings, if configured.
+- **Browser view** — Start `deskbolt-viewer --web-gateway 127.0.0.1:8443`, connect to the host, then select **Share in browser**. The read-only view runs on the same machine. Keep the generated URL private. Select **Stop sharing** or disconnect to end the stream.
+
+### Attended Quick Support
+
+For a self-hosted relay, set the same random `DESKBOLT_RELAY_KEY` of at least 32 characters on the relay, host, and viewer. Start `deskbolt-relay <bind-IP>:4900` on a reachable address. The default is loopback. Allow TCP and UDP on that port. The endpoints try direct QUIC and fall back to encrypted forwarding if UDP is unavailable. A host with source IP restrictions refuses relay support.
+
+1. Set the host password and create a fresh random session code, such as 32 random hexadecimal characters. Share the code privately. Local users may be able to see command-line arguments.
+2. Run `deskbolt-server --call-home <relay-address>:4900 --session-code <code>` on the host. The foreground `deskbolt-support` executable accepts the same options.
+3. In **Quick Connect**, select **Quick Support**. Enter the relay address, port, code, and fingerprint displayed by the host. Connect and sign in. The local user must approve the session.
+
+For a direct invitation, first obtain the host fingerprint from its foreground console. In **Quick Support** enter `viewer://<local-IP>`, the port, code and fingerprint. Start the viewer connection first. Run `deskbolt-server --call-home viewer://<viewer-IP>:4900 --session-code <code>` on the host, using the same port. The viewer accepts one connection on that interface for up to 90 seconds. This route requires an inbound connection to the viewer and no relay key.
 
 ### Desktop session controls
 
@@ -111,10 +129,11 @@ To share an Android device, open **DeskBolt Host**, enter a host password, and s
 | [`deskbolt-proto`](crates/deskbolt-proto) | Shared framing, authentication, and media codecs |
 | [`deskbolt-server`](crates/deskbolt-server) | Host services, screen capture, input, and session handlers |
 | [`deskbolt-viewer`](crates/deskbolt-viewer) | Viewer, address book, and administration tools |
+| [`deskbolt-relay`](crates/deskbolt-relay) | Operator-authenticated pairing and encrypted forwarding |
 
 ### Wire Protocol
 
-TLS 1.3 carries multiplexed frames with a six-byte header. A big-endian 32-bit payload length is followed by one channel byte and one flags byte. Frame payloads are limited to 16 MiB and decompressed payloads to 32 MiB.
+QUIC assigns one bidirectional stream to each channel. TCP uses a single TLS 1.3 stream. Both carry frames with a six-byte header. A big-endian 32-bit payload length is followed by one channel byte and one flags byte. Frame payloads are limited to 16 MiB and decompressed payloads to 32 MiB.
 
 | Channel | Contents |
 | --- | --- |
