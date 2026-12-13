@@ -12,6 +12,7 @@ pub mod frame;
 pub mod hash_tree;
 pub mod messages;
 pub mod partial_file;
+pub mod phonebook;
 #[cfg(not(target_os = "android"))]
 pub mod native_clipboard;
 pub mod tls;

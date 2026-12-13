@@ -1,0 +1,122 @@
+mod client;
+use deskbolt_proto::{SystemSnapshot, phonebook::default_phonebook_path};
+use std::{
+    env,
+    io::{self, IsTerminal, Read},
+    path::PathBuf,
+    process::ExitCode,
+};
+
+const HELP: &str = "DeskBolt CLI
+  deskbolt-cli snapshot --json <saved-host>
+
+Use a saved name or UUID and supply the password on standard input.
+Set DESKBOLT_PHONEBOOK to select another address book.";
+
+#[derive(Debug, PartialEq)]
+enum Action {
+    Help,
+    Snapshot(String),
+}
+
+fn parse(args: &[String]) -> Result<Action, String> {
+    match args {
+        [flag] if matches!(flag.as_str(), "-h" | "--help") => Ok(Action::Help),
+        [cmd, json, host] if cmd == "snapshot" && json == "--json" && !host.trim().is_empty() => {
+            Ok(Action::Snapshot(host.clone()))
+        }
+        _ => Err(format!("Invalid arguments.\n{HELP}")),
+    }
+}
+fn password() -> Result<Vec<u8>, String> {
+    if io::stdin().is_terminal() {
+        return Err("Supply the host password through standard input.".into());
+    }
+    let mut data = Vec::new();
+    io::stdin()
+        .take(4097)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    if data.len() > 4096 {
+        return Err("Password input too long.".into());
+    }
+    if data.last() == Some(&b'\n') {
+        data.pop();
+        if data.last() == Some(&b'\r') {
+            data.pop();
+        }
+    }
+    if data.is_empty() || data.contains(&b'\n') {
+        return Err("Expected one password line.".into());
+    }
+    Ok(data)
+}
+fn json(snapshot: &SystemSnapshot) -> Result<String, String> {
+    serde_json::to_string(snapshot).map_err(|e| e.to_string())
+}
+async fn run() -> Result<(), String> {
+    let action = parse(&env::args().skip(1).collect::<Vec<_>>())?;
+    let db = env::var_os("DESKBOLT_PHONEBOOK")
+        .map(PathBuf::from)
+        .unwrap_or_else(default_phonebook_path);
+    match action {
+        Action::Help => println!("{HELP}"),
+        Action::Snapshot(host) => {
+            let endpoint = client::Endpoint::load(&db, &host)?;
+            let mut session = client::Session::connect(
+                endpoint,
+                password()?,
+                deskbolt_proto::SessionMode::FullControl,
+            )
+            .await?;
+            println!("{}", json(&session.snapshot().await?)?);
+        }
+    }
+    Ok(())
+}
+#[tokio::main]
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn parses_only_complete_snapshot_requests() {
+        let parse_line = |line: &str| {
+            parse(
+                &line
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            parse_line("snapshot --json lab").unwrap(),
+            Action::Snapshot("lab".into())
+        );
+        for line in [
+            "",
+            "snapshot",
+            "snapshot --json",
+            "snapshot --json lab extra",
+            "snapshot --password secret",
+        ] {
+            assert!(parse_line(line).is_err());
+        }
+    }
+    #[test]
+    fn snapshot_json_preserves_nested_values_and_escapes() {
+        let snapshot = client::tests::fixture();
+        let parsed: SystemSnapshot = serde_json::from_str(&json(&snapshot).unwrap()).unwrap();
+        assert_eq!(snapshot, parsed);
+        assert_eq!(parsed.disks[0].total_bytes, 10_000_000_000);
+    }
+}

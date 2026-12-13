@@ -1,0 +1,16 @@
+[package]
+name = "deskbolt-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+deskbolt-proto = { path = "../deskbolt-proto" }
+tokio.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json = "1"
+
+[lints]
+workspace = true
