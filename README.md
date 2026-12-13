@@ -95,12 +95,12 @@ For a direct invitation, first obtain the host fingerprint from its foreground c
 
 In **Properties**, enable **Auto-Wake on Connect** for a saved desktop with a MAC address. Set the broadcast address and wait time for its local network. A direct connection tries the configured desktop port first. If the host is offline, the viewer sends one wake packet and retries until the deadline. Certificate checks and sign-in still apply.
 
-For a separate hardware controller, choose **Redfish REST** in the hardware settings. Enable hardware access, enter the management address, TLS port and the controller’s independently verified SHA-256 certificate fingerprint. Choose **Hardware Health** from the connection menu to read the first system’s health and power state. The viewer keeps this fingerprint separate from the desktop certificate.
+For a separate hardware controller, choose **Redfish REST** in the hardware settings. Enable hardware access, enter the management address, TLS port and the controller’s independently verified SHA-256 certificate fingerprint. Choose **Hardware Health** from the connection menu to read the first system’s health and power state. When available, the same window lists chassis temperatures, fan speeds and voltages. The viewer keeps this fingerprint separate from the desktop certificate.
 
 ### Workspace shortcuts
 
 - **Ctrl+K** finds saved hosts, tags in notes, snippets, tunnel presets and session actions. Use the arrow keys and Enter to choose. Snippets are copied for review.
-- In **Layout**, select **Side by side** or **Top and bottom**, then choose a terminal, live log or second desktop. Click the terminal to focus it. Choose **Switch to** to work on the other desktop.
+- In **Layout**, select **Side by side** or **Top and bottom**, then choose **Terminal**, **Live log**, **File Transfer** or another desktop. Open SSH and SFTP sessions also appear under **Second pane**. Click the terminal to focus it. Choose **Switch to** to work on the other desktop.
 - Drag a tab away from the tab strip to open a separate window. Choose **Return to tabs** or close that window to rejoin the group.
 - In **Quick Edit**, use **Find** and **Replace** to edit UTF-8 text. **Ctrl+S** compares original and edited lines. Choose **Confirm upload** to save. Incomplete files stay read-only.
 
@@ -166,7 +166,9 @@ For the menu bar host, run `/usr/local/bin/deskbolt-server --set-password` and `
 
 ### Android
 
-When an APK is available for your release, install it on a device with Android 8.0 or later, then open the viewer and add a host. Tap or drag with one finger to operate the pointer. Use a two-finger tap to right-click and a two-finger drag to scroll. In full control, switch between **Direct Touch** and **Virtual Trackpad**. In trackpad mode, slide to move, tap to click or tap twice and drag on the second touch. The floating bar has modifier and function keys. The toolbar also opens the virtual keyboard.
+When an APK is available for your release, install it on a device with Android 8.0 or later, then open the viewer and add a host. Tap or drag with one finger to operate the pointer. Use a two-finger tap to right-click and a two-finger drag to scroll. In full control, switch between **Direct Touch** and **Virtual Trackpad**. In trackpad mode, slide to move, tap to click or tap twice and drag on the second touch. The floating bar has modifier and function keys. The toolbar also opens the virtual keyboard. With a physical keyboard, hold a key to repeat it. Switching away from the session releases held keys.
+
+**Upgrading an older APK** — If the device reports a signing conflict, back up your saved connections and settings before uninstalling the old app. Uninstalling removes local app data. Install the signed APK from [Releases](https://github.com/jakepanlilio2000/DeskBolt/releases). Its signing certificate has SHA-256 fingerprint `A2:D1:38:44:8E:E2:ED:D8:ED:CE:71:78:2A:AC:4F:40:77:F4:17:AA:BD:F0:D8:9D:1B:7D:C1:C8:64:1A:58:94`.
 
 To share an Android device, open **DeskBolt Host**, enter a host password, and select **Start Sharing**. Confirm screen capture in the system dialog. For remote control, enable DeskBolt in **Accessibility Settings**. A full-control viewer can drag, long-press, scroll, type into supported fields, and use the **Device** menu for navigation and system actions. Device locking requires Android 9 or later and the host's power permission. Text and HTML clipboard sharing follows the system's clipboard access rules. On recent Android versions, reading local clipboard changes generally requires DeskBolt to have focus. Stop sharing from the host screen or its notification.
 
@@ -210,7 +212,9 @@ Create a small settings template containing preferences such as `max_fps = 30` a
 deskbolt-pkg-builder --logo logo.svg --config settings.toml --port 4899 --out settings.tar.gz
 ```
 
-The archive contains a PNG for distribution materials, a host configuration for local review and installation notes. Review the settings with the device owner, preserve any existing access policy and configure authentication locally. The builder rejects account material and requires connection confirmation. Install the app separately.
+The archive contains a PNG for distribution materials, a host configuration for local review and installation notes. Review the settings with the device owner, preserve any existing access policy and configure authentication locally. The builder rejects account material and requires connection confirmation. Install the app separately or include the original desktop package in the archive.
+
+To include a package, add `--package <path> --sha256 <digest>` to the command. Keep its original release filename and copy its 64-character digest from the matching release checksum file. The builder checks the package, includes it unchanged and writes a checksum file alongside it. The package size limit is 128 MiB.
 
 ### Build from Source
 
