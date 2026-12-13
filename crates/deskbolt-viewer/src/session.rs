@@ -128,6 +128,7 @@ pub struct FileTransferState {
 
 #[derive(Debug, Clone)]
 pub struct QuickEditBuffer {
+    pub(crate) editor: crate::editor::State,
     pub remote_path: String,
     pub content: String,
     pub dirty: bool,
@@ -772,6 +773,7 @@ impl ViewerSession {
                     error,
                 } => {
                     self.quick_edit = Some(QuickEditBuffer {
+                        editor: crate::editor::State::new(&content,error.is_some()),
                         remote_path: path,
                         content,
                         dirty: false,
@@ -785,6 +787,7 @@ impl ViewerSession {
                     {
                         qe.saving = false;
                         if ok {
+                            qe.editor.saved(&qe.content);
                             qe.dirty = false;
                             qe.status = Some("Saved and verified (SHA-256).".into());
                         } else {
@@ -1932,8 +1935,10 @@ async fn run_session_task(
                                         }
                                     }
                                     FileTransferMsg::TailChunkResp { path, next_offset, data, truncated, error } => {
-                                        if quick_edit_pending.take().is_some() {
-                                            let content = String::from_utf8_lossy(&data).into_owned();
+                                        if quick_edit_pending.as_ref().is_some_and(|p| p.replace('\\', "/") == path.replace('\\', "/")) {
+                                            quick_edit_pending = None;
+                                            let partial = truncated || next_offset != data.len() as u64 || next_offset >= 256*1024;
+                                            let (content,error)=crate::editor::decode(data,error,partial);
                                             notify(SessionUiEvent::QuickEditLoaded { path, content, error });
                                         } else {
                                             notify(SessionUiEvent::TailChunk { path, next_offset, data, truncated, error });

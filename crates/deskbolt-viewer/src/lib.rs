@@ -3,6 +3,7 @@ mod annotations;
 pub mod comms_ui;
 mod cursor;
 mod fleet;
+mod editor;
 mod health;
 mod ghost_cursor;
 mod monitor_workspace;

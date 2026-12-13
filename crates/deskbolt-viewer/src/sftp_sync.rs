@@ -572,7 +572,7 @@ impl SftpClient {
 /// Checks whether a filename extension belongs to editable config/text formats.
 pub fn is_quick_edit_ext(name: &str) -> bool {
     let low = name.to_ascii_lowercase();
-    [".toml", ".ini", ".json", ".conf", ".xml", ".yaml", ".yml", ".txt"]
+    [".toml", ".ini", ".json", ".conf", ".xml", ".yaml", ".yml", ".txt", ".sh", ".ps1", ".rs"]
         .iter()
         .any(|ext| low.ends_with(ext))
 }

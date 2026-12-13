@@ -724,6 +724,7 @@ impl DeskBoltViewerApp {
                         }
                         SftpWorkerEvent::QuickEditLoaded { path, content, error } => {
                             sftp.quick_edit = Some(QuickEditBuffer {
+                        editor: crate::editor::State::new(&content,error.is_some()),
                                 remote_path: path,
                                 content,
                                 dirty: false,
@@ -737,7 +738,8 @@ impl DeskBoltViewerApp {
                             {
                                 qe.saving = false;
                                 if ok {
-                                    qe.dirty = false;
+                                    qe.editor.saved(&qe.content);
+                            qe.dirty = false;
                                     qe.status = Some("Saved via SFTP.".into());
                                 } else {
                                     qe.status = error;
@@ -1495,27 +1497,10 @@ impl DeskBoltViewerApp {
                     .open(&mut qe_open)
                     .default_size([700.0, 480.0])
                     .show(ctx, |ui| {
-                        let save_hotkey = ui.input(|i| i.modifiers.ctrl && i.key_pressed(Key::S));
-                        ui.horizontal(|ui| {
-                            if (ui.button("Save (Ctrl+S)").clicked() || save_hotkey) && !qe.saving
-                                && let Some(tx) = &tx_opt
-                            {
-                                qe.saving = true;
-                                qe.status = Some("Saving...".into());
-                                let _ = tx.try_send(SftpWorkerCmd::SaveText {
-                                    remote: qe.remote_path.clone(),
-                                    content: qe.content.clone(),
-                                });
-                            }
-                            if let Some(st) = &qe.status {
-                                ui.label(st);
-                            }
-                        });
-                        ScrollArea::vertical().show(ui, |ui| {
-                            if ui.add_sized(ui.available_size(), egui::TextEdit::multiline(&mut qe.content).code_editor()).changed() {
-                                qe.dirty = true;
-                            }
-                        });
+                        if crate::editor::show(ui,&mut qe) {
+                            qe.saving = tx_opt.as_ref().is_some_and(|tx| tx.try_send(SftpWorkerCmd::SaveText {remote:qe.remote_path.clone(),content:qe.content.clone()}).is_ok());
+                            qe.status = Some(if qe.saving {"Saving..."}else{"Unable to queue the upload."}.into());
+                        }
                     });
                 if qe_open {
                     self.admin.direct_sftps[idx].quick_edit = Some(qe);
@@ -1932,25 +1917,10 @@ impl DeskBoltViewerApp {
                     .open(&mut open)
                     .default_size([700.0, 480.0])
                     .show(ctx, |ui| {
-                        let hotkey = ui.input(|i| i.modifiers.ctrl && i.key_pressed(Key::S));
-                        ui.horizontal(|ui| {
-                            if (ui.button("Save (Ctrl+S)").clicked() || hotkey) && !qe.saving {
-                                qe.saving = true;
-                                qe.status = Some("Uploading...".into());
-                                self.sessions[idx].send_cmd(SessionCommand::QuickEditSave {
-                                    remote_path: qe.remote_path.clone(),
-                                    content: qe.content.clone(),
-                                });
-                            }
-                            if let Some(st) = &qe.status {
-                                ui.label(st);
-                            }
-                        });
-                        ScrollArea::vertical().show(ui, |ui| {
-                            if ui.add_sized(ui.available_size(), egui::TextEdit::multiline(&mut qe.content).code_editor()).changed() {
-                                qe.dirty = true;
-                            }
-                        });
+                        if crate::editor::show(ui,&mut qe) {
+                            qe.saving = self.sessions[idx].cmd_tx.try_send(SessionCommand::QuickEditSave {remote_path:qe.remote_path.clone(),content:qe.content.clone()}).is_ok();
+                            qe.status = Some(if qe.saving {"Saving..."}else{"Unable to queue the upload."}.into());
+                        }
                     });
                 if open {
                     self.sessions[idx].quick_edit = Some(qe);
@@ -2528,11 +2498,10 @@ fn start_sftp_worker(
                     Err(e) => send_ev(SftpWorkerEvent::ActionResult { ok: false, msg: e }),
                 },
                 SftpWorkerCmd::FetchText(remote) => match client.read_text_limited(&remote, 512 * 1024).await {
-                    Ok(bytes) => send_ev(SftpWorkerEvent::QuickEditLoaded {
-                        path: remote,
-                        content: String::from_utf8_lossy(&bytes).into_owned(),
-                        error: None,
-                    }),
+                    Ok(bytes) => {
+                        let (content,error)=crate::editor::decode(bytes,None,false);
+                        send_ev(SftpWorkerEvent::QuickEditLoaded { path:remote,content,error });
+                    }
                     Err(e) => send_ev(SftpWorkerEvent::QuickEditLoaded {
                         path: remote,
                         content: String::new(),
