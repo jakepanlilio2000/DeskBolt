@@ -84,7 +84,6 @@ pub struct DeskBoltViewerApp {
     clipboard: Option<NativeClipboard>,
     show_about: bool,
     replay: crate::replay::ReplayUi,
-    touch_two_finger: Option<(Pos2, f64, f32)>,
     #[cfg(target_os = "android")]
     android_kbd_open: bool,
 
@@ -262,7 +261,6 @@ impl DeskBoltViewerApp {
             clipboard: None,
             show_about: false,
             replay: crate::replay::ReplayUi::default(),
-            touch_two_finger: None,
             #[cfg(target_os = "android")]
             android_kbd_open: false,
             admin,
@@ -2125,13 +2123,17 @@ impl DeskBoltViewerApp {
                                     // Multi-touch gesture handling (pinch zoom, two-finger scroll & right-click tap)
                                     let now_t = ui.input(|i| i.time);
                                     if let Some(mt) = ui.input(|i| i.multi_touch()) {
+                                        if s.mobile.two_finger.is_none()
+                                            && !display_rect.intersect(ui.clip_rect()).contains(mt.start_pos) {
+                                            return;
+                                        }
                                         if let Some((pinch_fit, wheel_dx, wheel_dy)) = classify_multitouch_step(
                                             mt.num_touches,
                                             mt.zoom_delta,
                                             mt.translation_delta,
                                             mt.start_pos,
                                             now_t,
-                                            &mut self.touch_two_finger,
+                                            &mut s.mobile.two_finger,
                                         ) {
                                             if let Some(fit) = pinch_fit {
                                                 s.fit_scale = fit;
@@ -2146,7 +2148,7 @@ impl DeskBoltViewerApp {
                                                 )));
                                             }
                                         }
-                                    } else if let Some((tap_pos, start_t, travel)) = self.touch_two_finger.take()
+                                    } else if let Some((tap_pos, start_t, travel)) = s.mobile.two_finger.take()
                                         && (now_t - start_t) <= 0.45
                                         && travel < 12.0
                                         && let Some((nx, ny)) = pointer_to_normalized(tap_pos, display_rect)
@@ -3099,8 +3101,8 @@ pub fn classify_multitouch_step(
         None
     };
 
-    if fit_toggle.is_some() { entry.2 = f32::INFINITY; }
-    let (dx, dy) = if num_touches == 2 && translation_delta.length() > 0.5 && fit_toggle.is_none() {
+    if fit_toggle.is_some() || num_touches != 2 { entry.2 = f32::INFINITY; }
+    let (dx, dy) = if num_touches == 2 && entry.2 >= 12.0 && translation_delta.length() > 0.5 && fit_toggle.is_none() {
         (
             (translation_delta.x * 2.0) as i16,
             (translation_delta.y * 2.0) as i16,
@@ -3153,6 +3155,12 @@ mod tests {
         assert_eq!(parent_remote_path("/"), "/");
 
         let mut st = None;
+        let tap = classify_multitouch_step(2, 1.0, Vec2::new(0.0, 3.0), Pos2::ZERO, 0.5, &mut st);
+        assert_eq!(tap, Some((None, 0, 0)));
+        assert!(st.unwrap().2 < 12.0);
+        let drag = classify_multitouch_step(2, 1.0, Vec2::new(0.0, 10.0), Pos2::ZERO, 0.6, &mut st);
+        assert_eq!(drag, Some((None, 0, 20)));
+        assert!(st.take().unwrap().2 >= 12.0);
         let out = classify_multitouch_step(2, 1.15, Vec2::ZERO, Pos2::new(50.0, 50.0), 1.0, &mut st);
         assert_eq!(out, Some((Some(false), 0, 0)));
         assert!(st.unwrap().2.is_infinite());

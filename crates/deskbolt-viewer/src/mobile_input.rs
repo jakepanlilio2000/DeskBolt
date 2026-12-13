@@ -10,6 +10,7 @@ use egui::{Key, Modifiers, Pos2, Rect, TouchPhase};
 #[derive(Debug)]
 pub(crate) struct Controls {
     pub trackpad: bool,
+    pub two_finger: Option<(Pos2, f64, f32)>,
     pub position: (f32, f32),
     modifiers: [bool; 3],
     finger: Option<Pos2>,
@@ -23,6 +24,7 @@ impl Default for Controls {
     fn default() -> Self {
         Self {
             trackpad: false,
+            two_finger: None,
             position: (0.5, 0.5),
             modifiers: [false; 3],
             finger: None,
@@ -165,6 +167,7 @@ pub fn bar(ctx: &egui::Context, s: &mut ViewerSession) {
                         })
                         .clicked()
                     {
+                        cancel(s);
                         s.mobile.trackpad = !s.mobile.trackpad;
                     }
                     for (idx, label) in ["Ctrl", "Alt", "Win"].into_iter().enumerate() {
