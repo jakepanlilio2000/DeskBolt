@@ -1435,12 +1435,14 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 4);
+        assert_eq!(ver, 5);
 
         let hosts = db.list_hosts(None, "").unwrap();
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].name, "LegacyHost");
         assert!(!hosts[0].uuid.is_empty());
+        assert!(!hosts[0].wake.enabled);
+        assert_eq!(hosts[0].wake.wait_secs, crate::wake::Settings::default().wait_secs);
         assert_eq!(hosts[0].oob_port, 16992);
         assert_eq!(hosts[0].oob_tls, 16993);
         assert_eq!(hosts[0].protocol_type, HostProtocol::DeskBolt);
@@ -1500,11 +1502,13 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 4);
+        assert_eq!(ver, 5);
 
         let hosts = db.list_hosts(None, "").unwrap();
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].name, "RackNode-01");
+        assert!(!hosts[0].wake.enabled);
+        assert_eq!(hosts[0].wake.wait_secs, crate::wake::Settings::default().wait_secs);
         assert_eq!(hosts[0].oob_port, 16992);
         assert_eq!(hosts[0].oob_tls, 16993);
 
