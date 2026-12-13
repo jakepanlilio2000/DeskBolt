@@ -6,7 +6,7 @@ pub(crate) struct State {
     original: String,
     find: String,
     replace: String,
-    preview: bool,
+    preview: Option<Vec<Row>>,
     blocked: bool,
     selected: usize,
 }
@@ -20,7 +20,7 @@ impl State {
     }
     pub fn saved(&mut self, text: &str) {
         self.original = text.into();
-        self.preview = false;
+        self.preview = None;
     }
 }
 
@@ -173,6 +173,74 @@ fn layout(text: &str, path: &str, normal: Color32, find: &str, selected: usize) 
     job
 }
 
+type Row = (Option<usize>, Option<usize>);
+
+// Use unique unchanged lines as anchors. A full edit-distance table would
+// consume quadratic memory on large generated configuration files.
+fn align(a: &[&str], b: &[&str]) -> Vec<Row> {
+    fn positions<'a>(lines: &[&'a str]) -> std::collections::HashMap<&'a str, usize> {
+        let mut map = std::collections::HashMap::new();
+        for (i, line) in lines.iter().enumerate() {
+            map.entry(*line)
+                .and_modify(|p| *p = usize::MAX)
+                .or_insert(i);
+        }
+        map
+    }
+    let left = positions(a);
+    let right = positions(b);
+    let mut chain = Vec::new();
+    let mut tails: Vec<(usize, usize)> = Vec::new();
+    for (i, line) in a.iter().enumerate() {
+        let Some(&j) = right.get(line) else { continue };
+        if left[line] != i || j == usize::MAX {
+            continue;
+        }
+        let k = tails.partition_point(|&(y, _)| y < j);
+        let prev = k.checked_sub(1).map(|p| tails[p].1);
+        let next = (j, chain.len());
+        chain.push((i, j, prev));
+        if k == tails.len() {
+            tails.push(next);
+        } else {
+            tails[k] = next;
+        }
+    }
+    let mut anchors = vec![(a.len(), b.len())];
+    let mut cursor = tails.last().map(|t| t.1);
+    while let Some(n) = cursor {
+        let (i, j, prev) = chain[n];
+        anchors.push((i, j));
+        cursor = prev;
+    }
+    let mut rows = Vec::with_capacity(a.len().max(b.len()));
+    let (mut x, mut y) = (0, 0);
+    for (i, j) in anchors.into_iter().rev() {
+        while x < i && y < j && a[x] == b[y] {
+            rows.push((Some(x), Some(y)));
+            x += 1;
+            y += 1;
+        }
+        let suffix = a[x..i]
+            .iter()
+            .rev()
+            .zip(b[y..j].iter().rev())
+            .take_while(|(l, r)| l == r)
+            .count();
+        let (n, m) = (i - x - suffix, j - y - suffix);
+        for k in 0..n.max(m) {
+            rows.push(((k < n).then_some(x + k), (k < m).then_some(y + k)));
+        }
+        for k in (0..=suffix).rev() {
+            if i - k < a.len() {
+                rows.push((Some(i - k), Some(j - k)));
+            }
+        }
+        (x, y) = (i + 1, j + 1);
+    }
+    rows
+}
+
 pub fn show(ui: &mut Ui, qe: &mut QuickEditBuffer) -> bool {
     if let Some(msg) = &qe.status {
         ui.label(msg);
@@ -185,9 +253,9 @@ pub fn show(ui: &mut Ui, qe: &mut QuickEditBuffer) -> bool {
     ui.add_enabled_ui(!qe.saving, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label(format!("UTF-8 / {}", endings(&qe.content)));
-            if state.preview {
+            if state.preview.is_some() {
                 if ui.button("Back to editor").clicked() {
-                    state.preview = false;
+                    state.preview = None;
                 }
                 upload = ui.button("Confirm upload").clicked();
             } else {
@@ -197,51 +265,51 @@ pub fn show(ui: &mut Ui, qe: &mut QuickEditBuffer) -> bool {
                     || (qe.dirty
                         && ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::S)));
                 if save {
-                    state.preview = true;
+                    state.preview = Some(align(
+                        &state.original.split('\n').collect::<Vec<_>>(),
+                        &qe.content.split('\n').collect::<Vec<_>>(),
+                    ));
                 }
             }
         });
-        if state.preview {
+        if let Some(rows) = &state.preview {
             let before = state.original.split('\n').collect::<Vec<_>>();
             let after = qe.content.split('\n').collect::<Vec<_>>();
             ui.columns(2, |cols| {
                 cols[0].strong("Original");
                 cols[1].strong("Edited");
             });
-            egui::ScrollArea::both().show_rows(
-                ui,
-                18.,
-                before.len().max(after.len()),
-                |ui, range| {
-                    for i in range {
-                        let a = before.get(i);
-                        let b = after.get(i);
-                        ui.columns(2, |cols| {
-                            for (col, side) in [a, b].iter().enumerate() {
-                                let color = if a == b {
-                                    cols[col].visuals().text_color()
-                                } else if col == 0 {
-                                    Color32::LIGHT_RED
-                                } else {
-                                    Color32::from_rgb(60, 170, 100)
-                                };
-                                cols[col].add(
+            egui::ScrollArea::both().show_rows(ui, 18., rows.len(), |ui, range| {
+                for i in range {
+                    let (l, r) = rows[i];
+                    let a = l.map(|n| before[n]);
+                    let b = r.map(|n| after[n]);
+                    ui.columns(2, |cols| {
+                        for (col, (idx, side)) in [(l, a), (r, b)].into_iter().enumerate() {
+                            let (Some(n), Some(line)) = (idx, side) else {
+                                continue;
+                            };
+                            let color = if a == b {
+                                cols[col].visuals().text_color()
+                            } else if col == 0 {
+                                Color32::LIGHT_RED
+                            } else {
+                                Color32::from_rgb(60, 170, 100)
+                            };
+                            cols[col]
+                                .add(
                                     egui::Label::new(
-                                        egui::RichText::new(format!(
-                                            "{}  {}",
-                                            i + 1,
-                                            side.copied().unwrap_or("")
-                                        ))
-                                        .monospace()
-                                        .color(color),
+                                        egui::RichText::new(format!("{}  {}", n + 1, line))
+                                            .monospace()
+                                            .color(color),
                                     )
                                     .truncate(),
-                                );
-                            }
-                        });
-                    }
-                },
-            );
+                                )
+                                .on_hover_text(line);
+                        }
+                    });
+                }
+            });
         } else {
             ui.horizontal_wrapped(|ui| {
                 if ui
@@ -264,6 +332,9 @@ pub fn show(ui: &mut Ui, qe: &mut QuickEditBuffer) -> bool {
                     ui.label(format!("{count} matches"));
                     if count > 0 {
                         state.selected %= count;
+                        if ui.button("Previous").clicked() {
+                            state.selected = (state.selected + count - 1) % count;
+                        }
                         if ui.button("Next").clicked() {
                             state.selected = (state.selected + 1) % count;
                         }
@@ -326,6 +397,26 @@ pub fn show(ui: &mut Ui, qe: &mut QuickEditBuffer) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn review_aligns_insertions_deletions_and_repeated_context() {
+        let a = ["header", "", "a", "", "b", "", "c"];
+        let b = ["header", "", "extra", "a", "", "b", ""];
+        let rows = align(&a, &b);
+        assert_eq!(rows[2], (None, Some(2)));
+        assert_eq!(rows[3], (Some(2), Some(3)));
+        assert_eq!(rows.last(), Some(&(Some(6), None)));
+        for (l, r) in [
+            (&a[..], &b[..]),
+            (&b[..], &a[..]),
+            (&a[..], &[][..]),
+            (&["x", "y", "z"][..], &["z", "y", "x"][..]),
+            (&["", ""][..], &["", "new", ""][..]),
+        ] {
+            let rows = align(l, r);
+            assert!(rows.iter().filter_map(|p| p.0).eq(0..l.len()));
+            assert!(rows.iter().filter_map(|p| p.1).eq(0..r.len()));
+        }
+    }
     #[test]
     fn protects_partial_and_invalid_files() {
         assert!(decode(vec![255], None, false).1.is_some());
