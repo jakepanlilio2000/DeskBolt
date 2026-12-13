@@ -665,6 +665,7 @@ impl eframe::App for DeskBoltViewerApp {
             });
         });
 
+        let compact = cfg!(target_os="android") && ui.available_width()<720.;
         // 2. Classic Icon & Search Toolbar
         if self.settings.show_toolbar {
             egui::Panel::top("address_book_toolbar").show(ui, |ui| {
@@ -678,6 +679,22 @@ impl eframe::App for DeskBoltViewerApp {
                         self.props_modal = Some(HostPropertiesModal::from_host(self.selected_folder, None));
                     }
                     let sel = self.selected_host();
+                    if compact {
+                        if self.settings.show_folder_tree {
+                            ui.menu_button("Folders", |ui| {
+                                if ui.selectable_label(self.selected_folder.is_none(), "All Connections").clicked() {
+                                    self.selected_folder=None;
+                                    self.reload_phonebook();
+                                    ui.close();
+                                }
+                                self.render_folder_tree(ui,None,0);
+                            });
+                        }
+                        if let Some(host)=sel.as_ref() {
+                            ui.menu_button("Actions", |ui|self.render_host_context_menu(ui,&ctx,host));
+                        }
+                        return;
+                    }
                     if ui.add_enabled(sel.is_some(), egui::Button::new("Delete")).clicked()
                         && let Some(h) = sel.clone()
                     {
@@ -743,9 +760,18 @@ impl eframe::App for DeskBoltViewerApp {
                     }
                 });
 
+                if compact {
+                    ui.horizontal(|ui| {
+                        let response=ui.add(egui::TextEdit::singleline(&mut self.search_query)
+                            .hint_text("Search name or IP").desired_width((ui.available_width()-90.).max(90.)));
+                        if self.focus_search {response.request_focus(); self.focus_search=false;}
+                        if response.changed(){self.reload_phonebook();}
+                        ui.checkbox(&mut self.admin.ping_enabled,"Live Ping");
+                    });
+                }
                 if self.show_quick_connect {
                     ui.separator();
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         let mut browse = self.lan.is_some();
                         if ui.checkbox(&mut browse, "Find nearby hosts").changed() {
                             self.lan = if browse {
@@ -857,7 +883,7 @@ impl eframe::App for DeskBoltViewerApp {
         }
 
         // 4. Left Folder Sidebar
-        if self.settings.show_folder_tree {
+        if self.settings.show_folder_tree && (!compact || !self.settings.show_toolbar) {
             egui::Panel::left("folders_sidebar")
                 .default_size(205.0)
                 .min_size(145.0)
@@ -886,12 +912,13 @@ impl eframe::App for DeskBoltViewerApp {
             let hosts = self.hosts.clone();
             if hosts.is_empty() {
                 ui.centered_and_justified(|ui| {
-                    ui.label("No saved connections in this folder. Click '+ Add' or 'Quick Connect'.");
+                    ui.label("No saved connections in this folder. Choose '+ Add' or 'Quick Connect'.");
                 });
                 return;
             }
 
-            ScrollArea::vertical().show(ui, |ui| match self.settings.view_layout {
+            let layout=if compact && self.settings.view_layout==ViewLayout::Details {ViewLayout::List} else {self.settings.view_layout};
+            ScrollArea::vertical().show(ui, |ui| match layout {
                 ViewLayout::FleetWall => {
                     if let Some((host, existing)) = self.wall.show(ui, &hosts, &self.sessions, &self.admin.latencies) {
                         self.selected_host_id = Some(host.id);
