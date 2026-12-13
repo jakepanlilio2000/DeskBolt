@@ -139,16 +139,31 @@ fn android_main(app: android_activity::AndroidApp) {
     let db_path = default_phonebook_path();
     let db = PhonebookDb::open(&db_path).expect("failed to open phonebook database");
 
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         android_app: Some(app),
         ..Default::default()
     };
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+        let descriptor = setup.device_descriptor.clone();
+        setup.device_descriptor = std::sync::Arc::new(move |adapter| {
+            let mut device = descriptor(adapter);
+            let available = adapter.limits();
+            if !device.required_limits.check_limits(&available) {
+                device.required_limits = eframe::wgpu::Limits::downlevel_webgl2_defaults()
+                    .using_resolution(available.clone())
+                    .using_alignment(available);
+            }
+            device
+        });
+    }
 
-    let _ = eframe::run_native(
+    if let Err(error) = eframe::run_native(
         "DeskBolt Viewer",
         options,
         build_viewer_app(db, rt.handle().clone(), None),
-    );
+    ) {
+        eprintln!("Unable to start the display: {error}");
+    }
 }
 
 #[cfg(test)]
