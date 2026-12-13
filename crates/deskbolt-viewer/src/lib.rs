@@ -144,23 +144,12 @@ fn android_main(app: android_activity::AndroidApp) {
     let db_path = default_phonebook_path();
     let db = PhonebookDb::open(&db_path).expect("failed to open phonebook database");
 
-    let mut options = eframe::NativeOptions {
+    // Use the Activity's native EGL surface on devices with limited graphics adapters.
+    let options = eframe::NativeOptions {
         android_app: Some(app),
+        renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
-    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
-        let descriptor = setup.device_descriptor.clone();
-        setup.device_descriptor = std::sync::Arc::new(move |adapter| {
-            let mut device = descriptor(adapter);
-            let available = adapter.limits();
-            if !device.required_limits.check_limits(&available) {
-                device.required_limits = eframe::wgpu::Limits::downlevel_webgl2_defaults()
-                    .using_resolution(available.clone())
-                    .using_alignment(available);
-            }
-            device
-        });
-    }
 
     if let Err(error) = eframe::run_native(
         "DeskBolt Viewer",

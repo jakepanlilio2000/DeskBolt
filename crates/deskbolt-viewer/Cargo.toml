@@ -64,7 +64,7 @@ windows = { workspace = true }
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { workspace = true }
 jni = { workspace = true }
-eframe = { workspace = true, features = ["android-game-activity"] }
+eframe = { workspace = true, features = ["android-game-activity", "glow"] }
 
 [package.metadata.deb]
 maintainer = "StackSync Solutions <jakepanlilio2000>"
