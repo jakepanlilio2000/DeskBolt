@@ -2,6 +2,18 @@
 
 Each release lists the project commits included since the previous release.
 
+## 0.1.1-beta8
+
+- docs: describe hardware readings, workspace controls and setup bundles (`83ca514`)
+- ci(release): ship and audit the package builder on desktop platforms (`5c94564`)
+- feat(packaging): build branded ZIP and tar bundles for local review (`2ffe372`)
+- fix(viewer): separate two-finger taps from scrolling per session (`2695ac2`)
+- feat(viewer): expose window, scale and quality actions in quick search (`6d74dfa`)
+- feat(viewer): detach terminal and file panes into native windows (`f9614aa`)
+- feat(editor): align inserted and deleted lines in upload review (`0ed0e3f`)
+- fix(viewer): keep waiting for wake when input is released (`673a482`)
+- feat(viewer): show health across linked systems and modern sensors (`d04133f`)
+
 ## 0.1.1-beta7
 
 - fix(installer): keep the DeskBolt icon when the setup theme loads (`9a7e9c1`)
