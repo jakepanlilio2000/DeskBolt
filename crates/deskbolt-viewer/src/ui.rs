@@ -443,6 +443,7 @@ impl eframe::App for DeskBoltViewerApp {
         #[cfg(target_os = "android")]
         if let Some(s_idx) = self.sessions.iter().position(|s| s.file_transfer.open) {
             self.render_android_file_transfer(ui, s_idx);
+            self.render_admin_windows(&ctx);
             self.render_about_modal(&ctx);
             return;
         }
@@ -454,6 +455,8 @@ impl eframe::App for DeskBoltViewerApp {
                 .any(|s| s.id == aid && s.mode != SessionMode::FileTransfer && !s.headless_admin)
         }) {
             self.render_session_inner(ui);
+            self.render_admin_windows(&ctx);
+            self.render_phase8_modals(&ctx);
             self.render_about_modal(&ctx);
             return;
         }
@@ -1522,6 +1525,7 @@ impl DeskBoltViewerApp {
 
             egui::Panel::top("session_action_toolbar").show(ui, |ui| {
                 let s = &mut self.sessions[idx];
+                if s.mode == SessionMode::FileTransfer { return; }
                 ui.horizontal_wrapped(|ui| {
                     let is_full = s.mode == SessionMode::FullControl;
                     let connected = matches!(s.phase, ConnectionPhase::Connected);
@@ -2359,6 +2363,12 @@ impl DeskBoltViewerApp {
 
     fn render_file_transfer_inner(&mut self, ui: &mut egui::Ui, s_idx: usize) {
         let s_id = self.sessions[s_idx].id;
+        if self.sessions[s_idx].mode == SessionMode::FileTransfer
+            && !matches!(self.sessions[s_idx].phase, ConnectionPhase::Connected)
+        {
+            self.render_desktop(ui, s_id, false, false);
+            return;
+        }
 
                 // Bottom Queue Panel
                 egui::Panel::bottom(format!("ft_queue_{s_id}"))
