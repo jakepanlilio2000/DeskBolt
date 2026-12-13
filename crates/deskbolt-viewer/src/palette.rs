@@ -57,7 +57,7 @@ impl DeskBoltViewerApp {
             return p.open();
         }
         let mut chosen = None;
-        let m = egui::Modal::new(egui::Id::new("command_palette")).show(ctx, |ui| {
+        let m = egui::Modal::new(egui::Id::unique("command_palette")).show(ctx, |ui| {
             ui.set_max_width(460.);
             ui.heading("Quick actions");
             let nav = ui.input_mut(|i| {
