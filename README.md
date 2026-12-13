@@ -18,12 +18,12 @@ Self-hosted remote desktop, file transfer, and system administration for Windows
 
 ## Core Capabilities
 
-- **Remote desktop.** Control a remote computer, view its screen, or open a file-only session. Choose one display, stitch **All Screens** into one canvas, or open separate desktop windows with **Pop Out Displays**. Synchronize the clipboard over the same encrypted connection. Record desktop sessions locally for replay and share control between connected operators. Supported devices accelerate motion video and fall back to bundled codecs when needed. Open **Quality HUD** in the session toolbar to see latency, render rate, codec, bandwidth, decode time, and recent frame drops.
+- **Remote desktop.** Control a remote computer, view its screen, or open a file-only session. Use **Ctrl+K** for quick actions and **Layout** to split the workspace. Choose one display, stitch **All Screens** into one canvas, or open separate desktop windows with **Pop Out Displays**. Synchronize the clipboard over the same encrypted connection. Record desktop sessions locally for replay and share control between connected operators. Supported devices accelerate motion video and fall back to bundled codecs when needed. Open **Quality HUD** in the session toolbar to see latency, render rate, codec, bandwidth, decode time, and recent frame drops.
 - **Terminal access.** Open an interactive host shell, connect to SSH and serial devices, reuse command snippets, and run a command on multiple saved hosts.
-- **Files and logs.** Browse and transfer files, resume interrupted copies, compare directories with exclusion rules, edit remote text files, and follow live logs. Transfers use SHA-256 verification.
+- **Files and logs.** Browse and transfer files, resume interrupted copies, compare directories with exclusion rules, review remote edits side by side, and follow live logs. Transfers use SHA-256 verification.
 - **Network and system administration.** Discover nearby hosts, connect through your own relay or a saved jump host, forward TCP ports, and inspect remote processes and services. Use **Fleet Wall** to check a folder of saved desktops, or request a JSON snapshot with the command-line client.
 - **Session communications.** Exchange text messages, send desktop alerts, and talk with echo cancellation and noise suppression. Use **System Audio** in the session toolbar to hear host playback with its own volume and mute controls.
-- **Power and hardware control.** Restart or shut down an authorized host, send Wake-on-LAN, or use the BIOS console and network boot on compatible hardware.
+- **Power and hardware control.** Restart or shut down an authorized host, wake a saved host on connect, check hardware health with Redfish REST, or use the BIOS console and network boot on compatible hardware.
 
 ## Quick Start
 
@@ -91,6 +91,19 @@ For a self-hosted relay, set the same random `DESKBOLT_RELAY_KEY` of at least 32
 
 For a direct invitation, first obtain the host fingerprint from its foreground console. In **Quick Support** enter `viewer://<local-IP>`, the port, code and fingerprint. Start the viewer connection first. Run `deskbolt-server --call-home viewer://<viewer-IP>:4900 --session-code <code>` on the host, using the same port. The viewer accepts one connection on that interface for up to 90 seconds. This route requires an inbound connection to the viewer and no relay key.
 
+### Saved-host wake and hardware health
+
+In **Properties**, enable **Auto-Wake on Connect** for a saved desktop with a MAC address. Set the broadcast address and wait time for its local network. A direct connection tries the configured desktop port first. If the host is offline, the viewer sends one wake packet and retries until the deadline. Certificate checks and sign-in still apply.
+
+For a separate hardware controller, choose **Redfish REST** in the hardware settings. Enable hardware access, enter the management address, TLS port and the controller’s independently verified SHA-256 certificate fingerprint. Choose **Hardware Health** from the connection menu to read the first system’s health and power state. The viewer keeps this fingerprint separate from the desktop certificate.
+
+### Workspace shortcuts
+
+- **Ctrl+K** finds saved hosts, tags in notes, snippets, tunnel presets and session actions. Use the arrow keys and Enter to choose. Snippets are copied for review.
+- In **Layout**, select **Side by side** or **Top and bottom**, then choose a terminal, live log or second desktop. Click the terminal to focus it. Choose **Switch to** to work on the other desktop.
+- Drag a tab away from the tab strip to open a separate window. Choose **Return to tabs** or close that window to rejoin the group.
+- In **Quick Edit**, use **Find** and **Replace** to edit UTF-8 text. **Ctrl+S** compares original and edited lines. Choose **Confirm upload** to save. Incomplete files stay read-only.
+
 ### Desktop session controls
 
 - Select **Record Session**, choose a local .dbrec file, then select **Start Recording**. **Stop Recording** saves the indexed video and any active voice or system audio. Open the file in **Tools → Session Replay Player** to scrub the timeline, choose a display, change speed from ½× to 4×, or export that display with mixed audio as MP4 or WebM. Replay needs a compatible decoder for the video stored in the recording.
@@ -153,7 +166,7 @@ For the menu bar host, run `/usr/local/bin/deskbolt-server --set-password` and `
 
 ### Android
 
-Install the APK on a device with Android 8.0 or later, then open the viewer and add a host. Tap or drag with one finger to operate the pointer. Use a two-finger tap to right-click and a two-finger drag to scroll. The session toolbar has a virtual keyboard for full-control connections.
+When an APK is available for your release, install it on a device with Android 8.0 or later, then open the viewer and add a host. Tap or drag with one finger to operate the pointer. Use a two-finger tap to right-click and a two-finger drag to scroll. In full control, switch between **Direct Touch** and **Virtual Trackpad**. In trackpad mode, slide to move, tap to click or tap twice and drag on the second touch. The floating bar has modifier and function keys. The toolbar also opens the virtual keyboard.
 
 To share an Android device, open **DeskBolt Host**, enter a host password, and select **Start Sharing**. Confirm screen capture in the system dialog. For remote control, enable DeskBolt in **Accessibility Settings**. A full-control viewer can drag, long-press, scroll, type into supported fields, and use the **Device** menu for navigation and system actions. Device locking requires Android 9 or later and the host's power permission. Text and HTML clipboard sharing follows the system's clipboard access rules. On recent Android versions, reading local clipboard changes generally requires DeskBolt to have focus. Stop sharing from the host screen or its notification.
 
@@ -167,6 +180,7 @@ To share an Android device, open **DeskBolt Host**, enter a host password, and s
 | [`deskbolt-server`](crates/deskbolt-server) | Host services, screen capture, input, and session handlers |
 | [`deskbolt-viewer`](crates/deskbolt-viewer) | Viewer, address book, and administration tools |
 | [`deskbolt-cli`](crates/deskbolt-cli) | Saved-host snapshots, file sync, playbook reports and package verification |
+| [`deskbolt-pkg-builder`](crates/deskbolt-pkg-builder) | Prepare a logo and settings for manual installation |
 | [`deskbolt-relay`](crates/deskbolt-relay) | Operator-authenticated pairing and encrypted forwarding |
 
 The signed host manifest is a JSON object with `product` set to `deskbolt-server`, a semantic `version`, a `target` triple, a positive integer `size` in bytes and a hexadecimal `sha256`. The signed bytes are the ASCII prefix `DeskBolt host update v1`, one zero byte and the exact manifest file bytes. The signature and public key files contain 128 and 64 hexadecimal digits respectively.
@@ -188,6 +202,16 @@ QUIC assigns one bidirectional stream to each channel. TCP uses a single TLS 1.3
 | `0x09` | Text chat, desktop alerts, voice, and system audio |
 | `0x0A` | Host power actions |
 
+### Custom settings archive
+
+Create a small settings template containing preferences such as `max_fps = 30` and `capture_cursor = true`. Run the following command with an SVG or PNG logo.
+
+```sh
+deskbolt-pkg-builder --logo logo.svg --config settings.toml --port 4899 --out settings.tar.gz
+```
+
+The archive contains a PNG for distribution materials, a host configuration for local review and installation notes. Review the settings with the device owner, preserve any existing access policy and configure authentication locally. The builder rejects account material and requires connection confirmation. Install the app separately.
+
 ### Build from Source
 
 Use the stable Rust toolchain and install CMake and NASM. On Linux, install the native development dependencies listed in the [Linux build job](.github/workflows/version-and-release.yml).
@@ -202,7 +226,7 @@ For Android, use Java 17, Android SDK and build tools 35, NDK r27.2.12479018, an
 
 ```bash
 cargo ndk --target arm64-v8a --target x86_64 --platform 26 \
-  --output-dir android/app/src/main/jniLibs \
+  --link-libcxx-shared --output-dir android/app/src/main/jniLibs \
   build --release --no-default-features --locked -p deskbolt-viewer -p deskbolt-server
 gradle -p android assembleRelease
 ```
