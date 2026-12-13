@@ -1229,7 +1229,16 @@ async fn run_session_task(
             notify(SessionUiEvent::PhaseChanged(ConnectionPhase::PasswordPrompt {
                 error: auth_error.take(),
             }));
-            let Some(password) = wait_password(&mut cmd_rx).await else {
+            let input = tokio::select! {
+                input = wait_password(&mut cmd_rx) => input,
+                _ = read_frame_async(&mut stream) => {
+                    notify(SessionUiEvent::PhaseChanged(ConnectionPhase::Disconnected(
+                        "The host ended sign-in. Reconnect to try again.".into(),
+                    )));
+                    return;
+                }
+            };
+            let Some(password) = input else {
                 notify(SessionUiEvent::PhaseChanged(ConnectionPhase::Disconnected(
                     "Connection cancelled.".into(),
                 )));

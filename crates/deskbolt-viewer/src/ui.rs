@@ -1558,6 +1558,7 @@ impl DeskBoltViewerApp {
             let mut hook_allowed = false;
             let mut hook_tx = None;
 
+            if matches!(self.sessions[idx].phase, ConnectionPhase::Connected) {
             egui::Panel::top("session_action_toolbar").show(ui, |ui| {
                 let s = &mut self.sessions[idx];
                 if s.mode == SessionMode::FileTransfer { return; }
@@ -1862,6 +1863,7 @@ impl DeskBoltViewerApp {
                 });
             });
 
+            }
             if cfg!(target_os="android") {
                 if blocked {crate::mobile_input::cancel(&mut self.sessions[idx]);}
                 else {crate::mobile_input::bar(ui.ctx(), &mut self.sessions[idx]);}
@@ -2235,9 +2237,7 @@ impl DeskBoltViewerApp {
                     }
                     ConnectionPhase::TofuPrompt { fingerprint } => {
                         let fp = fingerprint.clone();
-                        ui.centered_and_justified(|ui| {
-                            egui::Frame::window(ui.style()).show(ui, |ui| {
-                                ui.set_max_width(480.0);
+                        sign_in_card(ui, 480.0, |ui| {
                                 ui.heading("Verify Host Security Key");
                                 ui.label(format!("Connecting to {} ({}:{})", s.title, s.host, s.port));
                                 ui.label("Confirm the host certificate fingerprint before continuing:");
@@ -2250,15 +2250,12 @@ impl DeskBoltViewerApp {
                                         s.send_cmd(SessionCommand::CancelConnect);
                                     }
                                 });
-                            });
                         });
                     }
                     ConnectionPhase::TofuMismatch { expected, observed } => {
                         let exp = expected.clone();
                         let obs = observed.clone();
-                        ui.centered_and_justified(|ui| {
-                            egui::Frame::window(ui.style()).show(ui, |ui| {
-                                ui.set_max_width(520.0);
+                        sign_in_card(ui, 520.0, |ui| {
                                 ui.colored_label(Color32::RED, "Warning: Host Security Key Changed");
                                 ui.label("The certificate presented by this host does not match the saved fingerprint.");
                                 ui.label("Expected:");
@@ -2273,15 +2270,12 @@ impl DeskBoltViewerApp {
                                         s.send_cmd(SessionCommand::TrustTofuAndContinue { save_pin: true });
                                     }
                                 });
-                            });
                         });
                     }
                     ConnectionPhase::PasswordPrompt { error } => {
                         let err_opt = error.clone();
                         let pw = self.password_inputs.entry(s.id).or_default();
-                        ui.centered_and_justified(|ui| {
-                            egui::Frame::window(ui.style()).show(ui, |ui| {
-                                ui.set_max_width(380.0);
+                        sign_in_card(ui, 380.0, |ui| {
                                 ui.heading(format!("Sign in to {}", s.title));
                                 ui.label(format!("Mode: {}", mode_label(s.mode)));
                                 let resp = ui.add(
@@ -2290,13 +2284,13 @@ impl DeskBoltViewerApp {
                                         .hint_text("Host password")
                                         .desired_width(260.0),
                                 );
-                                if err_opt.is_none() && pw.is_empty() {
+                                if pw.is_empty() && !resp.has_focus() && !ui.ctx().egui_wants_keyboard_input() {
                                     resp.request_focus();
                                 }
                                 if let Some(err) = err_opt {
                                     ui.colored_label(Color32::RED, err);
                                 }
-                                let submit_enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                                let submit_enter = (resp.has_focus() || resp.lost_focus()) && ui.input(|i| i.key_pressed(Key::Enter));
                                 ui.horizontal(|ui| {
                                     if (ui.button("Connect").clicked() || submit_enter) && !pw.is_empty() {
                                         let secret = std::mem::take(pw);
@@ -2306,7 +2300,6 @@ impl DeskBoltViewerApp {
                                         s.send_cmd(SessionCommand::CancelConnect);
                                     }
                                 });
-                            });
                         });
                     }
                     ConnectionPhase::Disconnected(reason) => {
@@ -3003,6 +2996,23 @@ pub fn pointer_to_normalized(pos: Pos2, display_rect: Rect) -> Option<(f32, f32)
     let nx = ((pos.x - display_rect.min.x) / display_rect.width()).clamp(0.0, 1.0);
     let ny = ((pos.y - display_rect.min.y) / display_rect.height()).clamp(0.0, 1.0);
     Some((nx, ny))
+}
+
+// The parent may justify its only child. Form rows need their own vertical layout.
+fn sign_in_card(ui: &mut egui::Ui, width: f32, body: impl FnOnce(&mut egui::Ui)) {
+    let width = width.min((ui.available_width() - 40.0).max(1.0));
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        ui.add_space(((ui.available_height() - 240.0) / 2.0).clamp(8.0, 150.0));
+        ui.vertical_centered(|ui| {
+            egui::Frame::window(ui.style()).inner_margin(14.0).show(ui, |ui| {
+                ui.set_width(width);
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    body(ui);
+                });
+            });
+        });
+    });
 }
 
 fn mode_label(mode: SessionMode) -> &'static str {
