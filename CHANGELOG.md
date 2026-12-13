@@ -2,6 +2,12 @@
 
 Each release lists the project commits included since the previous release.
 
+## 0.1.1-beta10
+
+- docs(wiki): share the full publishing checklist with contributors (`4a3ee95`)
+- ci(wiki): sync the full guide set on pushes and release events (`b69ec60`)
+- feat(wiki): render all 17 guides from versioned sources and release assets (`1d52270`)
+
 ## 0.1.1-beta9
 
 - fix(android): include the sensor stream dependency on mobile (`78ec2ab`)
