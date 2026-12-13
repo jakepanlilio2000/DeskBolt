@@ -62,6 +62,7 @@ pub struct DeskBoltViewerApp {
     pub(crate) props_modal: Option<HostPropertiesModal>,
     pub(crate) options_modal: Option<OptionsModalState>,
     pub(crate) rename_host_modal: Option<(i64, String)>,
+    health: Option<crate::health::HealthWindow>,
     pub(crate) oob_dialog: Option<OobDialogState>,
     pub(crate) show_shortcuts_help: bool,
     folder_modal: Option<FolderModal>,
@@ -241,6 +242,7 @@ impl DeskBoltViewerApp {
             props_modal: None,
             options_modal: None,
             rename_host_modal: None,
+            health: None,
             oob_dialog: None,
             show_shortcuts_help: false,
             folder_modal: None,
@@ -439,6 +441,9 @@ impl eframe::App for DeskBoltViewerApp {
             crate::monitor_workspace::show_windows(&ctx, session, self.settings.remote_cursor_sync);
         }
         self.poll_admin_background(&ctx);
+        if self.health.as_mut().is_some_and(|window| !window.show(&ctx)) {
+            self.health=None;
+        }
         self.replay.show(&ctx, &mut self.sessions);
 
         #[cfg(target_os = "android")]
@@ -1136,15 +1141,7 @@ impl DeskBoltViewerApp {
             self.status_line="Enable hardware access in Properties first.".into();
             return;
         }
-        let (tx,rx)=std::sync::mpsc::channel();
-        self.admin.oob_rx=Some(rx);
-        self.status_line="Reading hardware health...".into();
-        let repaint=ctx.clone();
-        self.runtime.spawn(async move{
-            let result=crate::health::read(&host).await;
-            let _=tx.send((Some(host.id),result));
-            repaint.request_repaint();
-        });
+        self.health=Some(crate::health::HealthWindow::start(ctx,&self.runtime,host));
     }
 
     fn render_host_context_menu(&mut self, ui: &mut egui::Ui, ctx: &Context, host: &HostRow) {
