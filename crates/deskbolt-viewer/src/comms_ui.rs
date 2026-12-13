@@ -1062,6 +1062,7 @@ impl DeskBoltViewerApp {
                             let c = ctx.clone();
                             let (tx, rx) = crate::oob::spawn_oob_sol_terminal(tgt, &self.runtime, move || c.request_repaint());
                             self.admin.direct_terminals.push(crate::admin_ui::DirectTerminalTab {
+                                detached: false,
                                 id,
                                 host_id: oob.host_id,
                                 title: format!("BIOS Console - {}", oob.label),

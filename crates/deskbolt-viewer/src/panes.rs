@@ -92,6 +92,65 @@ impl Panes {
         }
     }
 }
+fn detach_button(ui: &mut Ui) -> bool {
+    if cfg!(target_os = "android") {
+        return false;
+    }
+    let tab = ui.add(egui::Button::new("Open in window").sense(egui::Sense::click_and_drag()));
+    tab.clicked()
+        || (tab.drag_stopped()
+            && ui.input(|i| {
+                i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !tab.rect.expand(12.).contains(p))
+            }))
+}
+
+pub(crate) fn tool_window(
+    ctx: &egui::Context,
+    id: (&str, u64),
+    title: &str,
+    size: [f32; 2],
+    detached: &mut bool,
+    mut render: impl FnMut(&mut Ui),
+) -> bool {
+    let mut open = true;
+    if *detached {
+        let builder = egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_inner_size(size);
+        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(id), builder, |ui, _| {
+            if ui.input(|i| i.viewport().close_requested()) {
+                *detached = false;
+                return;
+            }
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("Return to workspace").clicked() {
+                        *detached = false;
+                    }
+                    if ui.button("Disconnect").clicked() {
+                        open = false;
+                    }
+                });
+                if open {
+                    render(ui);
+                }
+            });
+        });
+    } else {
+        egui::Window::new(title)
+            .id(egui::Id::unique(id))
+            .open(&mut open)
+            .default_size(size)
+            .show(ctx, |ui| {
+                *detached = detach_button(ui);
+                render(ui);
+            });
+    }
+    open
+}
+
 impl DeskBoltViewerApp {
     pub(crate) fn show_split(&mut self, ui: &mut Ui, idx: usize, blocked: bool) -> bool {
         let id = self.sessions[idx].id;
@@ -126,9 +185,22 @@ impl DeskBoltViewerApp {
             Panel::right("alongside").default_size(ui.available_width() * 0.46)
         };
         let panel = panel.resizable(true).show(ui, |ui| {
-            if ui.small_button("Close pane").clicked() {
-                self.panes.content = Content::Single;
-            }
+            ui.horizontal(|ui| {
+                if ui.small_button("Close pane").clicked() {
+                    self.panes.content = Content::Single;
+                }
+                if let Some(index) = direct {
+                    let detached = match content {
+                        Content::DirectShell(_) => &mut self.admin.direct_terminals[index].detached,
+                        Content::Sftp(_) => &mut self.admin.direct_sftps[index].detached,
+                        _ => unreachable!(),
+                    };
+                    *detached = detach_button(ui);
+                    if *detached {
+                        self.panes.content = Content::Single;
+                    }
+                }
+            });
             match content {
                 Content::Single => {}
                 Content::Terminal => {

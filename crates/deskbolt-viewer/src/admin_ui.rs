@@ -35,6 +35,7 @@ use crate::oob::{OobTarget, spawn_oob_sol_terminal};
 use crate::ui::{DeskBoltViewerApp, format_bytes, join_remote_path, parent_remote_path};
 
 pub struct DirectTerminalTab {
+    pub(crate) detached: bool,
     pub id: u64,
     pub host_id: Option<i64>,
     pub title: String,
@@ -85,6 +86,7 @@ enum SftpWorkerEvent {
 }
 
 pub struct DirectSftpWindow {
+    pub(crate) detached: bool,
     pub id: u64,
     pub host_id: Option<i64>,
     pub title: String,
@@ -417,6 +419,7 @@ impl DeskBoltViewerApp {
         };
         let (tx, rx) = spawn_oob_sol_terminal(target, &self.runtime, move || c.request_repaint());
         self.admin.direct_terminals.push(DirectTerminalTab {
+            detached: false,
             id,
             host_id: Some(host.id),
             title: format!("BIOS Console - {}", host.name),
@@ -445,6 +448,7 @@ impl DeskBoltViewerApp {
         let id = self.admin.next_local_id;
         self.admin.next_local_id += 1;
         self.admin.direct_terminals.push(DirectTerminalTab {
+            detached: false,
             id,
             host_id: Some(host.id),
             title: format!("SSH - {}", host.name),
@@ -478,6 +482,7 @@ impl DeskBoltViewerApp {
             port.trim().to_string()
         };
         self.admin.direct_terminals.push(DirectTerminalTab {
+            detached: false,
             id,
             host_id: None,
             title: format!("Serial - {title}"),
@@ -513,6 +518,7 @@ impl DeskBoltViewerApp {
             .unwrap_or_else(|| PathBuf::from("."));
         let local_entries = read_local_dir(&initial_local).unwrap_or_default();
         self.admin.direct_sftps.push(DirectSftpWindow {
+            detached: false,
             id,
             host_id: Some(host.id),
             title: format!("SFTP - {}", host.name),
@@ -1128,10 +1134,9 @@ impl DeskBoltViewerApp {
             let title = self.admin.direct_terminals[idx].title.clone();
             let mut open = true;
             if !self.panes.term_docked(tid) {
-                Window::new(format!("{title}##term_{tid}"))
-                    .open(&mut open)
-                    .default_size([840.0, 520.0])
-                    .show(ctx, |ui| self.render_term_pane(ui,idx));
+                let mut detached = self.admin.direct_terminals[idx].detached;
+                open = crate::panes::tool_window(ctx, ("term",tid), &title, [840.0, 520.0], &mut detached, |ui| self.render_term_pane(ui,idx));
+                self.admin.direct_terminals[idx].detached = detached;
             }
             if !open {
                 if let Some(tx) = &self.admin.direct_terminals[idx].cmd_tx {
@@ -1152,10 +1157,9 @@ impl DeskBoltViewerApp {
             let title = self.admin.direct_sftps[idx].title.clone();
             let mut open = true;
             if !self.panes.sftp_docked(sid) {
-                Window::new(format!("{title}##sftp_{sid}"))
-                    .open(&mut open)
-                    .default_size([960.0, 580.0])
-                    .show(ctx, |ui| self.render_sftp_pane(ui,idx));
+                let mut detached = self.admin.direct_sftps[idx].detached;
+                open = crate::panes::tool_window(ctx, ("sftp",sid), &title, [960.0, 580.0], &mut detached, |ui| self.render_sftp_pane(ui,idx));
+                self.admin.direct_sftps[idx].detached = detached;
             }
 
             // Quick Edit & Live Tail modals for SFTP
