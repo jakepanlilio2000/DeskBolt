@@ -112,6 +112,7 @@ pub fn run_desktop() -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icons/deskbolt-256.png")).expect("Embedded application icon"))
             .with_title("DeskBolt Viewer")
             .with_inner_size([1020.0, 660.0])
             .with_min_inner_size([640.0, 420.0]),

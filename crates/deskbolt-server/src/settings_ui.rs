@@ -280,6 +280,7 @@ pub fn run_settings_window(data_dir: &Path) -> Result<(), String> {
     let dir = data_dir.to_path_buf();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/icons/deskbolt-256.png")).expect("Embedded application icon"))
             .with_title("DeskBolt Host Settings")
             .with_inner_size([660.0, 480.0])
             .with_min_inner_size([520.0, 380.0]),

@@ -794,7 +794,8 @@ pub fn start_tray_icon(
                 uCallbackMessage: WM_TRAY,
                 ..Default::default()
             };
-            if let Ok(icon) = LoadIconW(None, IDI_APPLICATION) {
+            if let Ok(icon) = LoadIconW(Some(hinst.into()), windows::core::PCWSTR(std::ptr::without_provenance(1)))
+                .or_else(|_| LoadIconW(None, IDI_APPLICATION)) {
                 nid.hIcon = icon;
                 nid.uFlags |= windows::Win32::UI::Shell::NIF_ICON;
             }

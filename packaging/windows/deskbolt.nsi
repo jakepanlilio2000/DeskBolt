@@ -22,6 +22,8 @@ SetCompressor /SOLID lzma
   !define ROOT_DIR "..\.."
 !endif
 
+Icon "${ROOT_DIR}\assets\icons\deskbolt.ico"
+UninstallIcon "${ROOT_DIR}\assets\icons\deskbolt.ico"
 Name "DeskBolt"
 OutFile "DeskBolt-v${VERSION}-windows-x64-setup.exe"
 InstallDir "$PROGRAMFILES64\DeskBolt"
