@@ -70,7 +70,7 @@ pub struct DeskBoltViewerApp {
     // Active sessions
     pub(crate) sessions: Vec<ViewerSession>,
     pub(crate) active_tab_id: Option<u64>,
-    session_scales: std::collections::HashMap<u64, ScaleMode>,
+    pub(crate) session_scales: std::collections::HashMap<u64, ScaleMode>,
     textures: std::collections::HashMap<u64, (u64, TextureOptions, TextureHandle)>,
     canvas_uploads: std::collections::HashMap<u64, CanvasUploads>,
     password_inputs: std::collections::HashMap<u64, String>,
@@ -88,6 +88,7 @@ pub struct DeskBoltViewerApp {
     android_kbd_open: bool,
 
     pub admin: AdminUiState,
+    pub(crate) palette: crate::palette::Palette,
     wall: crate::fleet::Wall,
 }
 
@@ -260,6 +261,7 @@ impl DeskBoltViewerApp {
             #[cfg(target_os = "android")]
             android_kbd_open: false,
             admin,
+            palette: Default::default(),
             wall: Default::default(),
         };
         app.reload_phonebook();
@@ -450,8 +452,9 @@ impl eframe::App for DeskBoltViewerApp {
             return;
         }
 
+        self.show_palette(&ctx);
         // Address book hotkeys (only when no text input has focus)
-        if !ctx.egui_wants_keyboard_input() {
+        if !self.palette.open() && !ctx.egui_wants_keyboard_input() {
             if ui.input(|i| i.modifiers.ctrl && i.key_pressed(Key::F)) {
                 self.focus_search = true;
             }
@@ -1380,6 +1383,7 @@ impl DeskBoltViewerApp {
     }
 
     fn render_session_inner(&mut self, ui: &mut egui::Ui) {
+            let blocked = self.show_palette(ui.ctx());
             let close_req = ui.input(|i| i.viewport().close_requested());
             let mut closed_ids = Vec::new();
 
@@ -1825,7 +1829,7 @@ impl DeskBoltViewerApp {
                         // Session hotkeys from ViewerSettings
                         let typing_hotkey = TypingHotkey::parse(&self.settings.hotkey_type_clipboard);
                         #[cfg(not(target_os = "android"))]
-                        if s.mode == SessionMode::FullControl
+                        if !blocked && s.mode == SessionMode::FullControl
                             && (self.hook.take_typing_request() || typing_hotkey.is_some_and(|key| {
                                 ui.input(|input| input.focused && input.events.iter().any(|event| {
                                     matches!(event, egui::Event::Key { key: pressed, pressed: true, repeat: false, modifiers, .. }
@@ -1836,20 +1840,20 @@ impl DeskBoltViewerApp {
                         {
                             toggle_clipboard_typing(s, &mut self.clipboard, &self.settings);
                         }
-                        if hotkey_triggered(ui, &self.settings.hotkey_mute_mic) {
+                        if !blocked && hotkey_triggered(ui, &self.settings.hotkey_mute_mic) {
                             let prev = s.voice_controls.muted.load(std::sync::atomic::Ordering::Relaxed);
                             s.voice_controls.muted.store(!prev, std::sync::atomic::Ordering::Relaxed);
                         }
-                        if s.mode == SessionMode::FullControl && hotkey_triggered(ui, &self.settings.hotkey_cad) {
+                        if !blocked && s.mode == SessionMode::FullControl && hotkey_triggered(ui, &self.settings.hotkey_cad) {
                             s.send_cmd(SessionCommand::Control(ControlMsg::SpecialAction(
                                 SpecialAction::SendCtrlAltDel,
                             )));
                         }
-                        if hotkey_triggered(ui, &self.settings.hotkey_fullscreen) {
+                        if !blocked && hotkey_triggered(ui, &self.settings.hotkey_fullscreen) {
                             let is_fs = ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
                             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(!is_fs));
                         }
-                        if s.monitors.len() > 1 && hotkey_triggered(ui, &self.settings.hotkey_next_monitor) {
+                        if !blocked && s.monitors.len() > 1 && hotkey_triggered(ui, &self.settings.hotkey_next_monitor) {
                             let pos = s.monitors.iter().position(|m| m.id == s.active_monitor_id).unwrap_or(0);
                             let next_id = s.monitors[(pos + 1) % s.monitors.len()].id;
                             s.active_monitor_id = next_id;
@@ -1955,7 +1959,7 @@ impl DeskBoltViewerApp {
                                     }
                                 }
 
-                                if s.mode == SessionMode::FullControl {
+                                if !blocked && s.mode == SessionMode::FullControl {
                                     let focused = ui.input(|i| i.viewport().focused.unwrap_or(false));
                                     let is_fs = ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
                                     let policy_allows = match sys_mode {
