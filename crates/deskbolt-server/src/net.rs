@@ -37,6 +37,8 @@ use crate::terminal::TerminalSessionHandler;
 use crate::tunnel::TunnelSessionHandler;
 
 const DEFAULT_PREAUTH_TIMEOUT: Duration = Duration::from_secs(5);
+// Transport setup is automatic. Reviewing the pin and entering credentials are interactive.
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_PREAUTH_CONNS: usize = 32;
 const MAX_VIDEO_QUEUE: usize = 2;
 
@@ -82,7 +84,7 @@ pub(crate) async fn support_session(
     let (roster, _) = watch::channel(Roster::new(true));
     let (chat, _) = broadcast::channel(64);
     let permit = Arc::new(Semaphore::new(1)).acquire_owned().await.map_err(|e| e.to_string())?;
-    let timeout = Duration::from_secs(60 + u64::from(policy.confirm_timeout_secs));
+    let timeout = DEFAULT_PREAUTH_TIMEOUT;
     let transport = if let Some(key) = &key
         && let Some(direct) = quic::rendezvous(&mut stream, code, key, quic::Role::Host(tls.clone()))
             .await.map_err(|e| e.to_string())? {
@@ -288,12 +290,14 @@ async fn handle_connection(
         return Err(reason);
     }
 
-    let Authenticated { tls, mut mode, lease, video_decoders, policy: effective_policy, account_name } = match tokio::time::timeout(
-        preauth_timeout,
+    let budget = preauth_timeout + SIGN_IN_TIMEOUT + Duration::from_secs(u64::from(policy.confirm_timeout_secs));
+    let login = tokio::time::timeout(
+        budget,
         authenticate_stream(
             stream,
             peer_ip,
             tls_cfg,
+            preauth_timeout,
             cert_fp,
             &cred,
             &limiter,
@@ -301,9 +305,12 @@ async fn handle_connection(
             conn_id,
             &policy,
         ),
-    )
-    .await
-    {
+    );
+    let result = tokio::select! {
+        _ = shutdown_rx.changed() => return Ok(()),
+        result = login => result,
+    };
+    let Authenticated { tls, mut mode, lease, video_decoders, policy: effective_policy, account_name } = match result {
         Ok(Ok(ok)) => ok,
         Ok(Err(e)) => {
             log_audit_event(
@@ -408,6 +415,7 @@ async fn authenticate_stream(
     stream: Incoming,
     peer_ip: IpAddr,
     tls_cfg: Arc<TlsServerConfig>,
+    transport_timeout: Duration,
     cert_fp: [u8; 32],
     cred: &StoredCredential,
     limiter: &Mutex<IpRateLimiter>,
@@ -415,12 +423,15 @@ async fn authenticate_stream(
     conn_id: u64,
     policy: &ServerPolicy,
 ) -> Result<Authenticated, String> {
-    let mut tls: Stream = match stream {
+    let mut tls: Stream = tokio::time::timeout(transport_timeout, async {
+        let secure: Stream = match stream {
         Incoming::Tcp(tcp) => Box::new(accept_tls(tcp, tls_cfg).await
             .map_err(|e| format!("TLS handshake failed: {e}"))?),
         Incoming::Paired(secure) => secure,
         Incoming::Quic(incoming) => quic::accept(*incoming).await.map_err(|e| e.to_string())?,
-    };
+        };
+        Ok::<_, String>(secure)
+    }).await.map_err(|_| "Secure connection timed out.".to_owned())??;
 
     let hello_frame = read_frame_async(&mut tls)
         .await
@@ -1952,6 +1963,8 @@ mod tests {
         let (mut tls, fp) = connect_tls(stream, "localhost", verifier).await.unwrap();
         assert_eq!(fp, id.fingerprint);
 
+        // Simulate reviewing the identity for longer than the transport deadline.
+        tokio::time::sleep(Duration::from_millis(400)).await;
         let c_nonce = [0xAAu8; NONCE_LEN];
         let hello = pack_message(
             ChannelId::AuthControl,
