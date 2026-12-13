@@ -1,5 +1,6 @@
 mod client;
 mod playbook;
+mod sync;
 mod update;
 use deskbolt_proto::{SystemSnapshot, phonebook::default_phonebook_path};
 use std::{
@@ -10,6 +11,7 @@ use std::{
 };
 
 const HELP: &str = "DeskBolt CLI
+  deskbolt-cli sync --mirror <local-dir> <saved-host>:<remote-dir>
   deskbolt-cli inspect --json <saved-host>
   deskbolt-cli snapshot --json <saved-host>
 
@@ -22,6 +24,7 @@ Set DESKBOLT_PHONEBOOK to select another address book.";
 #[derive(Debug, PartialEq)]
 enum Action {
     Help,
+    Sync(PathBuf, String, String),
     Report([PathBuf; 4]),
     Verify([PathBuf; 4]),
     Snapshot(String),
@@ -39,6 +42,15 @@ fn parse(args: &[String]) -> Result<Action, String> {
             Ok(Action::Report(
                 [plan, results, table, page].map(PathBuf::from),
             ))
+        }
+        [cmd, flag, local, dest] if cmd == "sync" && flag == "--mirror" && !local.is_empty() => {
+            let (host, remote) = dest
+                .split_once(':')
+                .ok_or("Expected a saved host and destination.")?;
+            if host.trim().is_empty() || remote.trim().is_empty() {
+                return Err("Missing host or directory.".into());
+            }
+            Ok(Action::Sync(local.into(), host.into(), remote.into()))
         }
         [flag] if matches!(flag.as_str(), "-h" | "--help") => Ok(Action::Help),
         [cmd, json, host] if cmd == "inspect" && json == "--json" && !host.trim().is_empty() => {
@@ -87,6 +99,17 @@ async fn run() -> Result<(), String> {
             println!("Verified {} for {}", verified.version, verified.target);
         }
         Action::Report(paths) => playbook::report(&paths)?,
+        Action::Sync(local, host, remote) => {
+            let endpoint = client::Endpoint::load(&db, &host)?;
+            let mut session = client::Session::connect(
+                endpoint,
+                password()?,
+                deskbolt_proto::SessionMode::FileTransfer,
+            )
+            .await?;
+            let count = sync::mirror(&mut session, &local, &remote).await?;
+            println!("Verified {count} uploaded files.");
+        }
         Action::Help => println!("{HELP}"),
         Action::Snapshot(ref host) | Action::Inspect(ref host) => {
             let endpoint = client::Endpoint::load(&db, host)?;
@@ -136,7 +159,13 @@ mod tests {
             parse_line("snapshot --json lab").unwrap(),
             Action::Snapshot("lab".into())
         );
+        assert_eq!(
+            parse_line("sync --mirror docs lab:C:/data").unwrap(),
+            Action::Sync("docs".into(), "lab".into(), "C:/data".into())
+        );
         for line in [
+            "sync --mirror docs lab:",
+            "sync --mirror docs :/tmp",
             "",
             "snapshot",
             "snapshot --json",

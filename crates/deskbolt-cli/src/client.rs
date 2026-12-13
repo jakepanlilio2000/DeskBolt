@@ -160,6 +160,10 @@ impl Session {
         msg: &T,
     ) -> Result<(), String> {
         let frame = proto::pack_message(channel, proto::FLAG_NONE, msg, None).map_err(describe)?;
+        self.write(frame).await
+    }
+    pub async fn write(&mut self, frame: proto::Frame) -> Result<(), String> {
+        let channel = frame.channel;
         timeout(
             Duration::from_secs(15),
             proto::write_frame_async(&mut self.0, channel, frame.flags, &frame.payload),
@@ -222,6 +226,10 @@ impl Session {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    pub fn pair() -> (Session, Session) {
+        let (a, b) = tokio::io::duplex(4096);
+        (Session(Box::new(a)), Session(Box::new(b)))
+    }
     pub fn fixture() -> SystemSnapshot {
         SystemSnapshot {
             hostname: "lab\"A".into(),
