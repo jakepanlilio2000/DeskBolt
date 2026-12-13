@@ -19,7 +19,8 @@ use deskbolt_proto::{
 use deskbolt_proto::quic::{self, Stream};
 enum Incoming {
     Tcp(tokio::net::TcpStream),
-    Quic(quic::Incoming),
+    Quic(Box<quic::Incoming>),
+    Paired(Stream),
 }
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, broadcast, mpsc, watch};
@@ -66,7 +67,7 @@ pub(crate) async fn support_session(
     policy.confirm_connect = true;
     policy.confirm_default_allow = false;
     let key = deskbolt_relay::operator_key().map_err(|e| e.to_string())?;
-    let stream = tokio::select! {
+    let mut stream = tokio::select! {
         _ = shutdown.changed() => return Ok(()),
         result = deskbolt_relay::join(address, code, true, &key) => result.map_err(|e| e.to_string())?,
     };
@@ -76,7 +77,12 @@ pub(crate) async fn support_session(
     let (chat, _) = broadcast::channel(64);
     let permit = Arc::new(Semaphore::new(1)).acquire_owned().await.map_err(|e| e.to_string())?;
     let timeout = Duration::from_secs(60 + u64::from(policy.confirm_timeout_secs));
-    handle_connection(1, Incoming::Tcp(stream), peer, tls, identity.fingerprint,
+    let transport = match quic::rendezvous(&mut stream, code, &key, quic::Role::Host(tls.clone())).await
+        .map_err(|e| e.to_string())? {
+        Some(direct) => Incoming::Paired(direct),
+        None => Incoming::Tcp(stream),
+    };
+    handle_connection(1, transport, peer, tls, identity.fingerprint,
         Arc::new(cred), Arc::new(Mutex::new(IpRateLimiter::new())), hub, false, roster,
         Arc::new(policy), chat, timeout, permit, shutdown).await
 }
@@ -192,7 +198,7 @@ pub async fn serve_listener_with_policy(
                     tcp = listener.accept() => tcp.map(|(s, peer)| (Incoming::Tcp(s), peer)),
                     Some(q) = async { udp.as_ref()?.accept().await }, if udp.is_some() => {
                         let peer = q.remote_address();
-                        Ok((Incoming::Quic(q), peer))
+                        Ok((Incoming::Quic(Box::new(q)), peer))
                     }
                 }
             } => {
@@ -404,7 +410,8 @@ async fn authenticate_stream(
     let mut tls: Stream = match stream {
         Incoming::Tcp(tcp) => Box::new(accept_tls(tcp, tls_cfg).await
             .map_err(|e| format!("TLS handshake failed: {e}"))?),
-        Incoming::Quic(incoming) => quic::accept(incoming).await.map_err(|e| e.to_string())?,
+        Incoming::Paired(secure) => secure,
+        Incoming::Quic(incoming) => quic::accept(*incoming).await.map_err(|e| e.to_string())?,
     };
 
     let hello_frame = read_frame_async(&mut tls)

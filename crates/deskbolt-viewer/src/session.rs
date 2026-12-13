@@ -930,8 +930,12 @@ async fn open_session(
     }
     if let Route::Support(code) = route {
         let key = deskbolt_relay::operator_key().map_err(|e| e.to_string())?;
-        let tcp = deskbolt_relay::join(&format!("{host}:{port}"), code, false, &key)
+        let mut tcp = deskbolt_relay::join(&format!("{host}:{port}"), code, false, &key)
             .await.map_err(|e| e.to_string())?;
+        use deskbolt_proto::quic::{rendezvous, Role};
+        if let Some(stream) = rendezvous(&mut tcp, code, &key, Role::Viewer(verifier.clone())).await.map_err(|e| e.to_string())? {
+            return Ok((stream, verifier.observed_fingerprint().ok_or("Missing host identity")?));
+        }
         let (tls, pin) = tokio::time::timeout(Duration::from_secs(5), connect_tls(tcp, host, verifier))
             .await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
         return Ok((Box::new(tls), pin));

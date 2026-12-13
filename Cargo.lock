@@ -1645,6 +1645,7 @@ dependencies = [
  "audiopus_sys",
  "bincode",
  "cpal",
+ "deskbolt-relay",
  "ignore",
  "libloading",
  "mdns-sd",

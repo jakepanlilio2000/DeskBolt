@@ -6,6 +6,7 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+deskbolt-relay = { path = "../deskbolt-relay" }
 mdns-sd = "0.17"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 tokio = { workspace = true }
