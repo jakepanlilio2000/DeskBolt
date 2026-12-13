@@ -4,6 +4,7 @@ mod audio_io;
 mod echo;
 pub mod system_audio;
 pub mod auth;
+pub mod vault;
 pub mod codec;
 pub mod cursor;
 pub mod error;
