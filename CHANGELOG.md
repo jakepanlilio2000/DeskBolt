@@ -2,6 +2,10 @@
 
 Each release lists the project commits included since the previous release.
 
+## 0.1.1-beta9
+
+- fix(android): include the sensor stream dependency on mobile (`78ec2ab`)
+
 ## 0.1.1-beta8
 
 - docs: describe hardware readings, workspace controls and setup bundles (`83ca514`)
