@@ -60,16 +60,22 @@ pub(crate) async fn support_session(
     mut shutdown: watch::Receiver<bool>, address: &str, code: &str,
 ) -> Result<(), String> {
     // A forwarding endpoint cannot attest the viewer's original IP address.
-    if !cfg.ip_allowlist.is_empty() || !cfg.ip_blocklist.is_empty() {
+    let direct = address.strip_prefix("viewer://");
+    if direct.is_none() && (!cfg.ip_allowlist.is_empty() || !cfg.ip_blocklist.is_empty()) {
         return Err("Support through a relay cannot verify source IP rules.".into());
     }
     let (mut policy, cred) = access_config(&cfg)?;
     policy.confirm_connect = true;
     policy.confirm_default_allow = false;
-    let key = deskbolt_relay::operator_key().map_err(|e| e.to_string())?;
+    let key = if direct.is_none() { Some(deskbolt_relay::operator_key().map_err(|e| e.to_string())?) } else { None };
     let mut stream = tokio::select! {
         _ = shutdown.changed() => return Ok(()),
-        result = deskbolt_relay::join(address, code, true, &key) => result.map_err(|e| e.to_string())?,
+        result = async {
+            match &key {
+                Some(key) => deskbolt_relay::join(address, code, true, key).await,
+                None => deskbolt_relay::direct_host(direct.unwrap(), code).await,
+            }
+        } => result.map_err(|e| e.to_string())?,
     };
     let peer = stream.peer_addr().map_err(|e| e.to_string())?;
     let tls = build_server_config(identity.cert_der, identity.key_der).map_err(|e| e.to_string())?;
@@ -77,10 +83,12 @@ pub(crate) async fn support_session(
     let (chat, _) = broadcast::channel(64);
     let permit = Arc::new(Semaphore::new(1)).acquire_owned().await.map_err(|e| e.to_string())?;
     let timeout = Duration::from_secs(60 + u64::from(policy.confirm_timeout_secs));
-    let transport = match quic::rendezvous(&mut stream, code, &key, quic::Role::Host(tls.clone())).await
-        .map_err(|e| e.to_string())? {
-        Some(direct) => Incoming::Paired(direct),
-        None => Incoming::Tcp(stream),
+    let transport = if let Some(key) = &key
+        && let Some(direct) = quic::rendezvous(&mut stream, code, key, quic::Role::Host(tls.clone()))
+            .await.map_err(|e| e.to_string())? {
+        Incoming::Paired(direct)
+    } else {
+        Incoming::Tcp(stream)
     };
     handle_connection(1, transport, peer, tls, identity.fingerprint,
         Arc::new(cred), Arc::new(Mutex::new(IpRateLimiter::new())), hub, false, roster,

@@ -737,7 +737,7 @@ impl eframe::App for DeskBoltViewerApp {
                             self.invitation.clear();
                             self.support_pin.clear();
                         }
-                        ui.label(if self.support { "Relay" } else { "Quick Connect:" });
+                        ui.label(if self.support { "Relay or viewer://local-IP" } else { "Quick Connect:" });
                         let host_resp = ui.add(
                             egui::TextEdit::singleline(&mut self.quick_host)
                                 .hint_text("Host, IP or quic://host")

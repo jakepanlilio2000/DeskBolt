@@ -139,6 +139,25 @@ async fn prove(stream: &mut TcpStream, key: &hmac::Key, role: u8) -> io::Result<
         .map_err(|_| io::Error::other("Invitation rejected"))
 }
 
+/// One invitation, one TCP connection. No relay credentials are used for direct support.
+pub async fn direct_host(address: &str, code: &str) -> io::Result<TcpStream> {
+    let key = invitation(code)?;
+    let mut tcp = timeout(PREFACE, TcpStream::connect(address)).await??;
+    timeout(PREFACE, prove(&mut tcp, &key, 1)).await??;
+    Ok(tcp)
+}
+
+pub async fn direct_viewer(listener: TcpListener, code: &str) -> io::Result<TcpStream> {
+    let key = invitation(code)?;
+    if listener.local_addr()?.ip().is_unspecified() {
+        return Err(io::Error::other("Choose one local interface."));
+    }
+    let (mut tcp, _) = timeout(WAIT, listener.accept()).await??;
+    drop(listener);
+    timeout(PREFACE, prove(&mut tcp, &key, 0)).await??;
+    Ok(tcp)
+}
+
 pub async fn join(addr: &str, code: &str, host: bool, key: &hmac::Key) -> io::Result<TcpStream> {
     let private = invitation(code)?;
     let mut stream = timeout(PREFACE, TcpStream::connect(addr)).await??;
@@ -188,6 +207,18 @@ pub async fn observed_address(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn direct_support_requires_matching_codes() {
+        let code = "random-test-invitation-code";
+        for other in [code, "different-invitation-code"] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            let (a, b) = tokio::join!(direct_viewer(listener, code), direct_host(&addr, other));
+            assert_eq!(a.is_ok(), code == other);
+            assert_eq!(b.is_ok(), code == other);
+        }
+    }
+
     #[tokio::test]
     async fn relay_pairs_authorized_opposite_roles_and_reports_udp() {
         let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();

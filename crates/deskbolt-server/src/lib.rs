@@ -52,7 +52,7 @@ pub fn cli_main() -> i32 {
     let _ = tracing_subscriber::fmt().with_env_filter(filter).with_target(false).try_init();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty() || args.iter().any(|a| a == "--service") {
+    if args.is_empty() || args == ["--service"] {
         if let Err(e) = run_service_dispatcher() {
             if args.is_empty() {
                 print_usage();
@@ -261,7 +261,7 @@ fn print_usage() {
          \tdeskbolt-server --uninstall                Stop and remove system service\n\
          \tdeskbolt-server --set-password [options]   Configure password (--password-stdin | --password-env <var>, --port <port>)\n\
          \tdeskbolt-server --regen-cert               Regenerate host TLS identity certificate\n\
-         \tdeskbolt-server --call-home <relay:port> --session-code <code>   Start one attended support session\n\
+         \tdeskbolt-server --call-home <relay:port|viewer://ip:port> --session-code <code>   Start one attended support session\n\
          \tdeskbolt-server --console                  Run interactively in foreground console\n\
          \tdeskbolt-server --service                  Run under OS service manager",
         env!("CARGO_PKG_VERSION")

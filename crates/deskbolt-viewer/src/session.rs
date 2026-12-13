@@ -929,6 +929,15 @@ async fn open_session(
         return Ok((Box::new(tls), pin));
     }
     if let Route::Support(code) = route {
+        if let Some(bind) = host.strip_prefix("viewer://") {
+            let address = bind.parse::<std::net::IpAddr>().map_err(|_| "Choose a local interface IP.")?;
+            if address.is_unspecified() { return Err("Choose a local interface IP.".into()); }
+            let listener = TcpListener::bind((address, port)).await.map_err(|e| e.to_string())?;
+            let tcp = deskbolt_relay::direct_viewer(listener, code).await.map_err(|e| e.to_string())?;
+            let (tls, pin) = tokio::time::timeout(Duration::from_secs(5), connect_tls(tcp, bind, verifier))
+                .await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+            return Ok((Box::new(tls), pin));
+        }
         let key = deskbolt_relay::operator_key().map_err(|e| e.to_string())?;
         let mut tcp = deskbolt_relay::join(&format!("{host}:{port}"), code, false, &key)
             .await.map_err(|e| e.to_string())?;
