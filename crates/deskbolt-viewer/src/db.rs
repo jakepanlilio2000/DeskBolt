@@ -859,10 +859,10 @@ impl PhonebookDb {
 
     pub fn upsert_host(&self, input: &HostInput) -> Result<i64, String> {
         let mut seen = std::collections::HashSet::new();
-        if let Some(pin)=&input.redfish_pin {
-            if !pin.is_ascii() || input.oob_tls==0 || deskbolt_proto::parse_fingerprint(pin).is_err() {
-                return Err("Enter a TLS port and valid SHA-256 hardware fingerprint.".into());
-            }
+        if let Some(pin) = &input.redfish_pin
+            && (!pin.is_ascii() || input.oob_tls == 0 || deskbolt_proto::parse_fingerprint(pin).is_err())
+        {
+            return Err("Enter a TLS port and valid SHA-256 hardware fingerprint.".into());
         }
         if input.wake.enabled {
             if input.protocol_type!=HostProtocol::DeskBolt || input.jump_host_id.is_some() || input.host.contains("://") {
