@@ -47,6 +47,7 @@ pub struct HostPropertiesModal {
     pub oob_username: String,
     pub oob_password: String,
     pub notes: String,
+    pub jump_host_id: Option<i64>,
     pub error: Option<String>,
 }
 
@@ -78,6 +79,7 @@ impl HostPropertiesModal {
                 oob_username: h.oob_username.clone().unwrap_or_default(),
                 oob_password: h.oob_password.clone().unwrap_or_default(),
                 notes: h.notes.clone().unwrap_or_default(),
+                jump_host_id: h.jump_host_id,
                 error: None,
             }
         } else {
@@ -106,6 +108,7 @@ impl HostPropertiesModal {
                 oob_username: String::new(),
                 oob_password: String::new(),
                 notes: String::new(),
+                jump_host_id: None,
                 error: None,
             }
         }
@@ -527,6 +530,19 @@ impl DeskBoltViewerApp {
                                 ui.label(if modal.protocol_type == HostProtocol::Serial { "Baud Rate:" } else { "Port:" });
                                 ui.text_edit_singleline(&mut modal.port);
                                 ui.end_row();
+                                if modal.protocol_type == HostProtocol::DeskBolt {
+                                    ui.label("Jump host");
+                                    let label = modal.jump_host_id.map_or_else(|| "Direct".to_string(), |id| {
+                                        self.hosts.iter().find(|h| h.id == id).map_or_else(|| format!("#{id}"), |h| h.name.clone())
+                                    });
+                                    egui::ComboBox::from_id_salt("jump-host").selected_text(label).show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut modal.jump_host_id, None, "Direct");
+                                        for host in self.hosts.iter().filter(|h| Some(h.id) != modal.id && h.protocol_type == HostProtocol::DeskBolt) {
+                                            ui.selectable_value(&mut modal.jump_host_id, Some(host.id), &host.name);
+                                        }
+                                    });
+                                    ui.end_row();
+                                } else { modal.jump_host_id = None; }
                                 ui.label("SSH Key Path:");
                                 ui.add(egui::TextEdit::singleline(&mut modal.ssh_key_path).hint_text("Optional private key path"));
                                 ui.end_row();
@@ -668,6 +684,7 @@ impl DeskBoltViewerApp {
                                     custom_fps: cfps,
                                     custom_quality: modal.custom_quality_override.then_some(modal.custom_quality),
                                     notes: Some(modal.notes.clone()),
+                                    jump_host_id: modal.jump_host_id,
                                 }) {
                                     Ok(_) => {
                                         keep_open = false;

@@ -236,6 +236,7 @@ pub enum SessionCommand {
     QuickEditFetch { remote_path: String },
     QuickEditSave { remote_path: String, content: String },
     Terminal(TerminalMsg),
+    OpenJump { host: String, port: u16, stream: tokio::io::DuplexStream },
     StartLocalForward { rule_id: u32, local_port: u16, target_host: String, target_port: u16 },
     StopLocalForward { rule_id: u32 },
     StartReverseForward { listener_id: u32, bind_port: u16, target_host: String, target_port: u16 },
@@ -319,6 +320,7 @@ type SharedVideoStats = Arc<Mutex<crate::quality_hud::VideoQualityStats>>;
 
 /// Live connection handle shared between UI tabs and background Tokio networking.
 pub struct ViewerSession {
+    pub(crate) host_id: Option<i64>,
     pub quality_hud: bool,
     pub video_stats: SharedVideoStats,
     pub id: u64,
@@ -401,6 +403,7 @@ pub(crate) enum Route {
     #[default]
     Direct,
     Support(String),
+    Jump(mpsc::Sender<SessionCommand>),
 }
 
 impl ViewerSession {
@@ -448,6 +451,7 @@ impl ViewerSession {
 
         Self {
             id,
+            host_id: target.host_id,
             quality_hud: false,
             video_stats,
             title: target.title,
@@ -910,6 +914,14 @@ impl UiNotifier {
 async fn open_session(
     host: &str, port: u16, route: &Route, verifier: Arc<TofuServerCertVerifier>,
 ) -> Result<(deskbolt_proto::quic::Stream, [u8; 32]), String> {
+    if let Route::Jump(sender) = route {
+        let (client, stream) = tokio::io::duplex(128 * 1024);
+        sender.try_send(SessionCommand::OpenJump { host: host.to_owned(), port, stream })
+            .map_err(|_| "Jump host is busy or disconnected.".to_owned())?;
+        let (tls, pin) = tokio::time::timeout(Duration::from_secs(12), connect_tls(client, host, verifier))
+            .await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+        return Ok((Box::new(tls), pin));
+    }
     if let Route::Support(code) = route {
         let key = deskbolt_relay::operator_key().map_err(|e| e.to_string())?;
         let tcp = deskbolt_relay::join(&format!("{host}:{port}"), code, false, &key)
@@ -1588,6 +1600,9 @@ async fn run_session_task(
                             break;
                         }
                     }
+                    SessionCommand::OpenJump { host, port, stream } => {
+                        tunnel_bridge.open_jump(host, port, stream);
+                    }
                     SessionCommand::StartLocalForward { rule_id, local_port, target_host, target_port } => {
                         tunnel_bridge.start_local_forward(rule_id, local_port, target_host, target_port).await;
                     }
@@ -1998,7 +2013,7 @@ struct ViewerTunnelBridge {
     ui_tx: mpsc::Sender<SessionUiEvent>,
     listeners: HashMap<u32, JoinHandle<()>>,
     reverse_targets: HashMap<u32, (String, u16)>,
-    pending_local: Arc<Mutex<HashMap<u32, TcpStream>>>,
+    pending_local: Arc<Mutex<HashMap<u32, deskbolt_proto::quic::Stream>>>,
     writers: TunnelWriters,
     tasks: TunnelTasks,
     next_tunnel_id: Arc<std::sync::atomic::AtomicU32>,
@@ -2015,6 +2030,16 @@ impl ViewerTunnelBridge {
             writers: Arc::new(Mutex::new(HashMap::new())),
             tasks: Arc::new(Mutex::new(HashMap::new())),
             next_tunnel_id: Arc::new(std::sync::atomic::AtomicU32::new(1)),
+        }
+    }
+
+    fn open_jump(&self, target_host: String, target_port: u16, stream: tokio::io::DuplexStream) {
+        let tunnel_id = (self.next_tunnel_id.fetch_add(1, Ordering::Relaxed) & 0x7fff_ffff).max(1);
+        let mut pending = self.pending_local.lock().unwrap();
+        if pending.len() >= 32 || pending.contains_key(&tunnel_id) { return; }
+        pending.insert(tunnel_id, Box::new(stream));
+        if self.tun_tx.try_send(TunnelMsg::TunnelOpen { tunnel_id, target_host, target_port }).is_err() {
+            pending.remove(&tunnel_id);
         }
     }
 
@@ -2056,7 +2081,7 @@ impl ViewerTunnelBridge {
                         let _ = stream.set_nodelay(true);
                         let tunnel_id = id_gen.fetch_add(1, Ordering::Relaxed) & 0x7FFF_FFFF;
                         let tid = tunnel_id.max(1);
-                        pending.lock().unwrap().insert(tid, stream);
+                        pending.lock().unwrap().insert(tid, Box::new(stream));
                         if tun_tx
                             .send(TunnelMsg::TunnelOpen {
                                 tunnel_id: tid,
@@ -2244,12 +2269,12 @@ impl ViewerTunnelBridge {
 
 fn attach_viewer_tunnel_stream(
     tunnel_id: u32,
-    stream: TcpStream,
+    stream: impl deskbolt_proto::quic::SessionIo + 'static,
     tun_tx: &mpsc::Sender<TunnelMsg>,
     writers: &TunnelWriters,
     tasks: &TunnelTasks,
 ) {
-    let (mut rd, mut wr) = stream.into_split();
+    let (mut rd, mut wr) = tokio::io::split(stream);
     let (wr_tx, mut wr_rx) = mpsc::channel::<Vec<u8>>(64);
     writers.lock().unwrap().insert(tunnel_id, wr_tx);
 
@@ -3053,6 +3078,47 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+
+    #[tokio::test]
+    async fn two_jump_tunnels_forward_bytes_in_both_directions() {
+        async fn hop(stream: tokio::io::DuplexStream) -> tokio::io::DuplexStream {
+            let (tx, mut rx) = mpsc::channel(8);
+            let mut bridge = ViewerTunnelBridge::new(tx, mpsc::channel(1).0);
+            bridge.open_jump("localhost".into(), 4899, stream);
+            let Some(TunnelMsg::TunnelOpen { tunnel_id, .. }) = rx.recv().await else { panic!() };
+            bridge.handle_incoming(TunnelMsg::TunnelOpenAck { tunnel_id, ok: true, error: None }).await;
+            let (next, mut simulated_host) = tokio::io::duplex(1024);
+            tokio::spawn(async move {
+                let mut data = [0; 64];
+                loop {
+                    tokio::select! {
+                        packet = rx.recv() => {
+                            let Some(TunnelMsg::TunnelData { bytes, .. }) = packet else { break };
+                            simulated_host.write_all(&bytes).await.unwrap();
+                        }
+                        n = simulated_host.read(&mut data) => {
+                            let n = n.unwrap();
+                            if n == 0 { break; }
+                            bridge.handle_incoming(TunnelMsg::TunnelData { tunnel_id, bytes: data[..n].to_vec() }).await;
+                        }
+                    }
+                }
+                bridge.cleanup_all().await;
+            });
+            next
+        }
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let (mut client, start) = tokio::io::duplex(1024);
+            let mut end = hop(hop(start).await).await;
+            client.write_all(b"ping").await.unwrap();
+            let mut buf = [0; 4];
+            end.read_exact(&mut buf).await.unwrap();
+            assert_eq!(&buf, b"ping");
+            end.write_all(b"pong").await.unwrap();
+            client.read_exact(&mut buf).await.unwrap();
+            assert_eq!(&buf, b"pong");
+        }).await.unwrap();
+    }
 
     async fn spawn_loopback_host(
         password: &'static str,

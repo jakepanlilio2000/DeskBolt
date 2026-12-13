@@ -92,6 +92,7 @@ pub struct HostRow {
     pub custom_fps: Option<u8>,
     pub custom_quality: Option<VideoQualityMode>,
     pub notes: Option<String>,
+    pub jump_host_id: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -116,6 +117,7 @@ pub struct HostInput {
     pub custom_fps: Option<u8>,
     pub custom_quality: Option<VideoQualityMode>,
     pub notes: Option<String>,
+    pub jump_host_id: Option<i64>,
 }
 
 impl Default for HostInput {
@@ -141,6 +143,7 @@ impl Default for HostInput {
             custom_fps: None,
             custom_quality: None,
             notes: None,
+            jump_host_id: None,
         }
     }
 }
@@ -697,7 +700,20 @@ impl PhonebookDb {
                 )
                 .map_err(|e| format!("record v3 migration: {e}"))?;
         }
+        if current_v3 < 4 {
+            self.conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 ALTER TABLE hosts ADD COLUMN jump_host_id INTEGER REFERENCES hosts(id) ON DELETE RESTRICT;
+                 INSERT INTO schema_migrations (version, applied_at) VALUES (4, unixepoch());
+                 COMMIT;"
+            ).map_err(|e| format!("Jump host migration: {e}"))?;
+        }
         Ok(())
+    }
+
+    pub(crate) fn jump_host(&self, id: i64) -> Result<Option<i64>, String> {
+        self.conn.query_row("SELECT jump_host_id FROM hosts WHERE id=?1", [id], |r| r.get(0))
+            .map_err(|e| format!("Cannot load the connection route: {e}"))
     }
 
     pub fn list_folders(&self) -> Result<Vec<FolderRow>, String> {
@@ -761,18 +777,18 @@ impl PhonebookDb {
 
         let sql = if q.is_empty() {
             if folder_filter.is_some() {
-                "SELECT id, uuid, folder_id, name, host, port, default_mode, quality_mode, pinned_fingerprint, last_connected, mac_address, protocol_type, ssh_key_path, saved_tunnels_json, oob_enabled, oob_host, oob_port, oob_tls, oob_username, oob_password_enc, custom_fps, custom_quality, notes \
+                "SELECT id, uuid, folder_id, name, host, port, default_mode, quality_mode, pinned_fingerprint, last_connected, mac_address, protocol_type, ssh_key_path, saved_tunnels_json, oob_enabled, oob_host, oob_port, oob_tls, oob_username, oob_password_enc, custom_fps, custom_quality, notes, jump_host_id \
                  FROM hosts WHERE folder_id = ?1 ORDER BY name COLLATE NOCASE"
             } else {
-                "SELECT id, uuid, folder_id, name, host, port, default_mode, quality_mode, pinned_fingerprint, last_connected, mac_address, protocol_type, ssh_key_path, saved_tunnels_json, oob_enabled, oob_host, oob_port, oob_tls, oob_username, oob_password_enc, custom_fps, custom_quality, notes \
+                "SELECT id, uuid, folder_id, name, host, port, default_mode, quality_mode, pinned_fingerprint, last_connected, mac_address, protocol_type, ssh_key_path, saved_tunnels_json, oob_enabled, oob_host, oob_port, oob_tls, oob_username, oob_password_enc, custom_fps, custom_quality, notes, jump_host_id \
                  FROM hosts ORDER BY name COLLATE NOCASE"
             }
         } else if folder_filter.is_some() {
-            "SELECT id, uuid, folder_id, name, host, port, default_mode, quality_mode, pinned_fingerprint, last_connected, mac_address, protocol_type, ssh_key_path, saved_tunnels_json, oob_enabled, oob_host, oob_port, oob_tls, oob_username, oob_password_enc, custom_fps, custom_quality, notes \
+            "SELECT id, uuid, folder_id, name, host, port, default_mode, quality_mode, pinned_fingerprint, last_connected, mac_address, protocol_type, ssh_key_path, saved_tunnels_json, oob_enabled, oob_host, oob_port, oob_tls, oob_username, oob_password_enc, custom_fps, custom_quality, notes, jump_host_id \
              FROM hosts WHERE folder_id = ?1 AND (name LIKE ?2 COLLATE NOCASE OR host LIKE ?2 COLLATE NOCASE OR COALESCE(mac_address, '') LIKE ?2 COLLATE NOCASE) \
              ORDER BY name COLLATE NOCASE"
         } else {
-            "SELECT id, uuid, folder_id, name, host, port, default_mode, quality_mode, pinned_fingerprint, last_connected, mac_address, protocol_type, ssh_key_path, saved_tunnels_json, oob_enabled, oob_host, oob_port, oob_tls, oob_username, oob_password_enc, custom_fps, custom_quality, notes \
+            "SELECT id, uuid, folder_id, name, host, port, default_mode, quality_mode, pinned_fingerprint, last_connected, mac_address, protocol_type, ssh_key_path, saved_tunnels_json, oob_enabled, oob_host, oob_port, oob_tls, oob_username, oob_password_enc, custom_fps, custom_quality, notes, jump_host_id \
              FROM hosts WHERE (name LIKE ?1 COLLATE NOCASE OR host LIKE ?1 COLLATE NOCASE OR COALESCE(mac_address, '') LIKE ?1 COLLATE NOCASE) \
              ORDER BY name COLLATE NOCASE"
         };
@@ -830,6 +846,19 @@ impl PhonebookDb {
     }
 
     pub fn upsert_host(&self, input: &HostInput) -> Result<i64, String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut parent = input.jump_host_id;
+        while let Some(id) = parent {
+            if input.protocol_type != HostProtocol::DeskBolt || Some(id) == input.id || !seen.insert(id) || seen.len() > 8 {
+                return Err("Choose a valid route of at most eight different hosts.".into());
+            }
+            let (kind, next): (i64, Option<i64>) = self.conn.query_row(
+                "SELECT protocol_type, jump_host_id FROM hosts WHERE id=?1", [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            ).map_err(|_| "Jump host unavailable.".to_owned())?;
+            if kind != HostProtocol::DeskBolt as i64 { return Err("Choose a desktop jump host.".into()); }
+            parent = next;
+        }
         let name = input.name.trim();
         let host = input.host.trim();
         if name.is_empty() || host.is_empty() {
@@ -860,7 +889,7 @@ impl PhonebookDb {
                     "UPDATE hosts SET folder_id = ?1, name = ?2, host = ?3, port = ?4, default_mode = ?5, quality_mode = ?6, \
                      mac_address = ?7, protocol_type = ?8, ssh_key_path = ?9, saved_tunnels_json = ?10, \
                      oob_enabled = ?11, oob_host = ?12, oob_port = ?13, oob_tls = ?14, oob_username = ?15, \
-                     oob_password_enc = ?16, custom_fps = ?17, custom_quality = ?18, notes = ?19, updated_at = ?20 WHERE id = ?21",
+                     oob_password_enc = ?16, custom_fps = ?17, custom_quality = ?18, notes = ?19, updated_at = ?20, jump_host_id = ?22 WHERE id = ?21",
                     params![
                         input.folder_id,
                         name,
@@ -882,7 +911,8 @@ impl PhonebookDb {
                         custom_quality,
                         notes,
                         now,
-                        id
+                        id,
+                        input.jump_host_id
                     ],
                 )
                 .map_err(|e| format!("update host: {e}"))?;
@@ -891,8 +921,8 @@ impl PhonebookDb {
             let uuid = generate_uuid_v4();
             self.conn
                 .execute(
-                    "INSERT INTO hosts (uuid, folder_id, name, host, port, default_mode, quality_mode, mac_address, protocol_type, ssh_key_path, saved_tunnels_json, oob_enabled, oob_host, oob_port, oob_tls, oob_username, oob_password_enc, custom_fps, custom_quality, notes, created_at, updated_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?21)",
+                    "INSERT INTO hosts (uuid, folder_id, name, host, port, default_mode, quality_mode, mac_address, protocol_type, ssh_key_path, saved_tunnels_json, oob_enabled, oob_host, oob_port, oob_tls, oob_username, oob_password_enc, custom_fps, custom_quality, notes, created_at, updated_at, jump_host_id) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?21, ?22)",
                     params![
                         uuid,
                         input.folder_id,
@@ -914,7 +944,8 @@ impl PhonebookDb {
                         custom_fps,
                         custom_quality,
                         notes,
-                        now
+                        now,
+                        input.jump_host_id
                     ],
                 )
                 .map_err(|e| format!("insert host: {e}"))?;
@@ -1205,6 +1236,7 @@ fn map_host_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HostRow> {
         custom_fps: cfps.map(|f| f.clamp(15, 120) as u8),
         custom_quality: cq.map(quality_from_int),
         notes: row.get(22)?,
+        jump_host_id: row.get(23)?,
     })
 }
 
@@ -1268,6 +1300,21 @@ fn unseal_oob_secret(key: &[u8; 32], encoded: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_jump_route_rejects_cycles_and_missing_hosts() {
+        let db = PhonebookDb::open_in_memory().unwrap();
+        let save = |name: &str, id, jump_host_id| db.upsert_host(&HostInput {
+            name: name.into(), host: name.into(), id, jump_host_id, port: 4899, ..Default::default()
+        });
+        let a = save("first", None, None).unwrap();
+        let b = save("second", None, Some(a)).unwrap();
+        let c = save("last", None, Some(b)).unwrap();
+        assert_eq!(db.jump_host(c).unwrap(), Some(b));
+        assert_eq!(db.jump_host(b).unwrap(), Some(a));
+        assert!(save("first", Some(a), Some(c)).is_err());
+        assert!(save("invalid", None, Some(1234)).is_err());
+    }
 
     #[test]
     fn phonebook_folders_hosts_cascade_pinning_and_search() {
@@ -1374,7 +1421,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 3);
+        assert_eq!(ver, 4);
 
         let hosts = db.list_hosts(None, "").unwrap();
         assert_eq!(hosts.len(), 1);
@@ -1439,7 +1486,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 3);
+        assert_eq!(ver, 4);
 
         let hosts = db.list_hosts(None, "").unwrap();
         assert_eq!(hosts.len(), 1);
@@ -1470,6 +1517,7 @@ mod tests {
                 custom_fps: Some(90),
                 custom_quality: Some(VideoQualityMode::SmoothVideo),
                 notes: Some("Primary rack hypervisor".into()),
+                jump_host_id: None,
             })
             .unwrap();
         let by_uuid = db.find_host_by_id_or_uuid(&hosts[0].uuid).unwrap().unwrap();

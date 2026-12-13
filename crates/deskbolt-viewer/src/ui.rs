@@ -286,7 +286,22 @@ impl DeskBoltViewerApp {
     }
 
     pub(crate) fn launch_connection(&mut self, ctx: &Context, target: ConnectTarget) {
-        self.launch_routed(ctx, target, crate::session::Route::Direct);
+        let mut route = crate::session::Route::Direct;
+        if let Some(id) = target.host_id {
+            match self.db.jump_host(id) {
+                Ok(Some(jump)) => {
+                    let Some(session) = self.sessions.iter().find(|s| s.host_id == Some(jump)
+                        && matches!(s.phase, ConnectionPhase::Connected)) else {
+                        self.status_line = format!("Connect to jump host #{jump} first.");
+                        return;
+                    };
+                    route = crate::session::Route::Jump(session.cmd_tx.clone());
+                }
+                Err(error) => { self.status_line = error; return; }
+                Ok(None) => {}
+            }
+        }
+        self.launch_routed(ctx, target, route);
     }
 
     fn launch_routed(&mut self, ctx: &Context, mut target: ConnectTarget, route: crate::session::Route) {
