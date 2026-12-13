@@ -41,6 +41,8 @@ pub struct HostPropertiesModal {
     pub ssh_key_path: String,
     pub saved_tunnels_json: String,
     pub oob_enabled: bool,
+    pub redfish: bool,
+    pub fingerprint:String,
     pub oob_host: String,
     pub oob_port: String,
     pub oob_use_tls: bool,
@@ -73,6 +75,8 @@ impl HostPropertiesModal {
                 mac_address: h.mac_address.clone().unwrap_or_default(),
                 ssh_key_path: h.ssh_key_path.clone().unwrap_or_default(),
                 saved_tunnels_json: h.saved_tunnels_json.clone().unwrap_or_default(),
+                redfish:h.redfish_pin.is_some(),
+                fingerprint:h.redfish_pin.clone().unwrap_or_default(),
                 oob_enabled: h.oob_enabled,
                 oob_host: h.oob_host.clone().unwrap_or_default(),
                 oob_port: h.oob_port.to_string(),
@@ -103,6 +107,8 @@ impl HostPropertiesModal {
                 wake: Default::default(),
                 ssh_key_path: String::new(),
                 saved_tunnels_json: String::new(),
+                redfish:false,
+                fingerprint:String::new(),
                 oob_enabled: false,
                 oob_host: String::new(),
                 oob_port: "16992".into(),
@@ -166,6 +172,10 @@ pub struct OobDialogState {
 
 impl DeskBoltViewerApp {
     pub fn trigger_oob_action(&mut self, ctx: &Context, host: &HostRow, action: OobAction) {
+        if host.redfish_pin.is_some() {
+            self.status_line="Use Hardware Health for this connection.".into();
+            return;
+        }
         if action == OobAction::BiosRemoteControl {
             self.open_bios_sol_terminal(ctx, host);
             return;
@@ -620,15 +630,33 @@ impl DeskBoltViewerApp {
                                 ui.label("Enable Out-of-Band:");
                                 ui.checkbox(&mut modal.oob_enabled, "Enable Out-of-Band Hardware Control");
                                 ui.end_row();
+                                ui.label("Protocol");
+                                ui.horizontal(|ui| {
+                                    if ui.selectable_value(&mut modal.redfish,false,"WS-Management").changed(){
+                                        modal.oob_tls_port="16993".into();
+                                    }
+                                    if ui.selectable_value(&mut modal.redfish,true,"Redfish REST").changed(){
+                                        modal.oob_use_tls=true;
+                                        modal.oob_tls_port="443".into();
+                                    }
+                                });
+                                ui.end_row();
+                                if modal.redfish{
+                                    ui.label("SHA-256 fingerprint");
+                                    ui.text_edit_singleline(&mut modal.fingerprint);
+                                    ui.end_row();
+                                }
                                 ui.label("Management Host/IP:");
                                 ui.add(egui::TextEdit::singleline(&mut modal.oob_host).hint_text("Leave blank to use main Host/IP"));
                                 ui.end_row();
+                                if !modal.redfish {
                                 ui.label("HTTP Port:");
                                 ui.text_edit_singleline(&mut modal.oob_port);
                                 ui.end_row();
+                                }
                                 ui.label("TLS Management:");
                                 ui.horizontal(|ui| {
-                                    ui.checkbox(&mut modal.oob_use_tls, "Use TLS Port:");
+                                    if !modal.redfish { ui.checkbox(&mut modal.oob_use_tls, "Use TLS Port:"); }
                                     ui.add_enabled(
                                         modal.oob_use_tls,
                                         egui::TextEdit::singleline(&mut modal.oob_tls_port).desired_width(70.0),
@@ -695,6 +723,7 @@ impl DeskBoltViewerApp {
                                     notes: Some(modal.notes.clone()),
                                     jump_host_id: modal.jump_host_id,
                                     wake: modal.wake.clone(),
+                                    redfish_pin:modal.redfish.then(||modal.fingerprint.trim().to_string()),
                                 }) {
                                     Ok(_) => {
                                         keep_open = false;

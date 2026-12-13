@@ -1743,6 +1743,7 @@ name = "deskbolt-viewer"
 version = "0.1.1-beta2"
 dependencies = [
  "android-activity",
+ "base64",
  "cpal",
  "deskbolt-proto",
  "deskbolt-relay",
@@ -1764,6 +1765,7 @@ dependencies = [
  "russh-sftp",
  "rustls",
  "schemars 0.8.22",
+ "serde_json",
  "serialport",
  "surge-ping",
  "tokio",

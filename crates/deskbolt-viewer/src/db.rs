@@ -96,6 +96,7 @@ pub struct HostRow {
     pub notes: Option<String>,
     pub jump_host_id: Option<i64>,
     pub wake: crate::wake::Settings,
+    pub redfish_pin: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -122,6 +123,7 @@ pub struct HostInput {
     pub notes: Option<String>,
     pub jump_host_id: Option<i64>,
     pub wake: crate::wake::Settings,
+    pub redfish_pin: Option<String>,
 }
 
 impl Default for HostInput {
@@ -149,6 +151,7 @@ impl Default for HostInput {
             notes: None,
             jump_host_id: None,
             wake: Default::default(),
+            redfish_pin: None,
         }
     }
 }
@@ -709,6 +712,14 @@ impl PhonebookDb {
                  COMMIT;"
             ).map_err(|e| format!("Wake settings migration: {e}"))?;
         }
+        if current_v3 < 6 {
+            self.conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 ALTER TABLE hosts ADD COLUMN redfish_pin TEXT;
+                 INSERT INTO schema_migrations (version, applied_at) VALUES (6, unixepoch());
+                 COMMIT;"
+            ).map_err(|e| format!("Hardware settings migration: {e}"))?;
+        }
         Ok(())
     }
 
@@ -778,18 +789,18 @@ impl PhonebookDb {
 
         let sql = if q.is_empty() {
             if folder_filter.is_some() {
-                "SELECT id, uuid, folder_id, name, host, port, default_mode, quality_mode, pinned_fingerprint, last_connected, mac_address, protocol_type, ssh_key_path, saved_tunnels_json, oob_enabled, oob_host, oob_port, oob_tls, oob_username, oob_password_enc, custom_fps, custom_quality, notes, jump_host_id, auto_wake, wake_broadcast, wake_wait \
+                "SELECT id, uuid, folder_id, name, host, port, default_mode, quality_mode, pinned_fingerprint, last_connected, mac_address, protocol_type, ssh_key_path, saved_tunnels_json, oob_enabled, oob_host, oob_port, oob_tls, oob_username, oob_password_enc, custom_fps, custom_quality, notes, jump_host_id, auto_wake, wake_broadcast, wake_wait, redfish_pin \
                  FROM hosts WHERE folder_id = ?1 ORDER BY name COLLATE NOCASE"
             } else {
-                "SELECT id, uuid, folder_id, name, host, port, default_mode, quality_mode, pinned_fingerprint, last_connected, mac_address, protocol_type, ssh_key_path, saved_tunnels_json, oob_enabled, oob_host, oob_port, oob_tls, oob_username, oob_password_enc, custom_fps, custom_quality, notes, jump_host_id, auto_wake, wake_broadcast, wake_wait \
+                "SELECT id, uuid, folder_id, name, host, port, default_mode, quality_mode, pinned_fingerprint, last_connected, mac_address, protocol_type, ssh_key_path, saved_tunnels_json, oob_enabled, oob_host, oob_port, oob_tls, oob_username, oob_password_enc, custom_fps, custom_quality, notes, jump_host_id, auto_wake, wake_broadcast, wake_wait, redfish_pin \
                  FROM hosts ORDER BY name COLLATE NOCASE"
             }
         } else if folder_filter.is_some() {
-            "SELECT id, uuid, folder_id, name, host, port, default_mode, quality_mode, pinned_fingerprint, last_connected, mac_address, protocol_type, ssh_key_path, saved_tunnels_json, oob_enabled, oob_host, oob_port, oob_tls, oob_username, oob_password_enc, custom_fps, custom_quality, notes, jump_host_id, auto_wake, wake_broadcast, wake_wait \
+            "SELECT id, uuid, folder_id, name, host, port, default_mode, quality_mode, pinned_fingerprint, last_connected, mac_address, protocol_type, ssh_key_path, saved_tunnels_json, oob_enabled, oob_host, oob_port, oob_tls, oob_username, oob_password_enc, custom_fps, custom_quality, notes, jump_host_id, auto_wake, wake_broadcast, wake_wait, redfish_pin \
              FROM hosts WHERE folder_id = ?1 AND (name LIKE ?2 COLLATE NOCASE OR host LIKE ?2 COLLATE NOCASE OR COALESCE(mac_address, '') LIKE ?2 COLLATE NOCASE) \
              ORDER BY name COLLATE NOCASE"
         } else {
-            "SELECT id, uuid, folder_id, name, host, port, default_mode, quality_mode, pinned_fingerprint, last_connected, mac_address, protocol_type, ssh_key_path, saved_tunnels_json, oob_enabled, oob_host, oob_port, oob_tls, oob_username, oob_password_enc, custom_fps, custom_quality, notes, jump_host_id, auto_wake, wake_broadcast, wake_wait \
+            "SELECT id, uuid, folder_id, name, host, port, default_mode, quality_mode, pinned_fingerprint, last_connected, mac_address, protocol_type, ssh_key_path, saved_tunnels_json, oob_enabled, oob_host, oob_port, oob_tls, oob_username, oob_password_enc, custom_fps, custom_quality, notes, jump_host_id, auto_wake, wake_broadcast, wake_wait, redfish_pin \
              FROM hosts WHERE (name LIKE ?1 COLLATE NOCASE OR host LIKE ?1 COLLATE NOCASE OR COALESCE(mac_address, '') LIKE ?1 COLLATE NOCASE) \
              ORDER BY name COLLATE NOCASE"
         };
@@ -848,6 +859,11 @@ impl PhonebookDb {
 
     pub fn upsert_host(&self, input: &HostInput) -> Result<i64, String> {
         let mut seen = std::collections::HashSet::new();
+        if let Some(pin)=&input.redfish_pin {
+            if !pin.is_ascii() || input.oob_tls==0 || deskbolt_proto::parse_fingerprint(pin).is_err() {
+                return Err("Enter a TLS port and valid SHA-256 hardware fingerprint.".into());
+            }
+        }
         if input.wake.enabled {
             if input.protocol_type!=HostProtocol::DeskBolt || input.jump_host_id.is_some() || input.host.contains("://") {
                 return Err("Auto-Wake requires a direct desktop connection over TCP.".into());
@@ -896,7 +912,7 @@ impl PhonebookDb {
                     "UPDATE hosts SET folder_id = ?1, name = ?2, host = ?3, port = ?4, default_mode = ?5, quality_mode = ?6, \
                      mac_address = ?7, protocol_type = ?8, ssh_key_path = ?9, saved_tunnels_json = ?10, \
                      oob_enabled = ?11, oob_host = ?12, oob_port = ?13, oob_tls = ?14, oob_username = ?15, \
-                     oob_password_enc = ?16, custom_fps = ?17, custom_quality = ?18, notes = ?19, updated_at = ?20, jump_host_id = ?22, auto_wake = ?23, wake_broadcast = ?24, wake_wait = ?25 WHERE id = ?21",
+                     oob_password_enc = ?16, custom_fps = ?17, custom_quality = ?18, notes = ?19, updated_at = ?20, jump_host_id = ?22, auto_wake = ?23, wake_broadcast = ?24, wake_wait = ?25, redfish_pin = ?26 WHERE id = ?21",
                     params![
                         input.folder_id,
                         name,
@@ -919,7 +935,7 @@ impl PhonebookDb {
                         notes,
                         now,
                         id,
-                        input.jump_host_id, input.wake.enabled, input.wake.broadcast, input.wake.wait_secs
+                        input.jump_host_id, input.wake.enabled, input.wake.broadcast, input.wake.wait_secs, input.redfish_pin
                     ],
                 )
                 .map_err(|e| format!("update host: {e}"))?;
@@ -928,8 +944,8 @@ impl PhonebookDb {
             let uuid = generate_uuid_v4();
             self.conn
                 .execute(
-                    "INSERT INTO hosts (uuid, folder_id, name, host, port, default_mode, quality_mode, mac_address, protocol_type, ssh_key_path, saved_tunnels_json, oob_enabled, oob_host, oob_port, oob_tls, oob_username, oob_password_enc, custom_fps, custom_quality, notes, created_at, updated_at, jump_host_id, auto_wake, wake_broadcast, wake_wait) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?21, ?22, ?23, ?24, ?25)",
+                    "INSERT INTO hosts (uuid, folder_id, name, host, port, default_mode, quality_mode, mac_address, protocol_type, ssh_key_path, saved_tunnels_json, oob_enabled, oob_host, oob_port, oob_tls, oob_username, oob_password_enc, custom_fps, custom_quality, notes, created_at, updated_at, jump_host_id, auto_wake, wake_broadcast, wake_wait, redfish_pin) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?21, ?22, ?23, ?24, ?25, ?26)",
                     params![
                         uuid,
                         input.folder_id,
@@ -952,7 +968,7 @@ impl PhonebookDb {
                         custom_quality,
                         notes,
                         now,
-                        input.jump_host_id, input.wake.enabled, input.wake.broadcast, input.wake.wait_secs
+                        input.jump_host_id, input.wake.enabled, input.wake.broadcast, input.wake.wait_secs, input.redfish_pin
                     ],
                 )
                 .map_err(|e| format!("insert host: {e}"))?;
@@ -1244,6 +1260,7 @@ fn map_host_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HostRow> {
         custom_quality: cq.map(quality_from_int),
         notes: row.get(22)?,
         jump_host_id: row.get(23)?,
+        redfish_pin:row.get(27)?,
         wake: crate::wake::Settings { enabled:row.get(24)?,broadcast:row.get(25)?,wait_secs:row.get(26)? },
     })
 }
@@ -1435,7 +1452,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 5);
+        assert_eq!(ver, 6);
 
         let hosts = db.list_hosts(None, "").unwrap();
         assert_eq!(hosts.len(), 1);
@@ -1502,7 +1519,7 @@ mod tests {
             .conn
             .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 5);
+        assert_eq!(ver, 6);
 
         let hosts = db.list_hosts(None, "").unwrap();
         assert_eq!(hosts.len(), 1);
@@ -1536,11 +1553,13 @@ mod tests {
                 custom_quality: Some(VideoQualityMode::SmoothVideo),
                 notes: Some("Primary rack hypervisor".into()),
                 jump_host_id: None,
+                redfish_pin: Some("aa".repeat(32)),
                 wake: crate::wake::Settings { enabled:true, wait_secs:45, ..Default::default() },
             })
             .unwrap();
         let by_uuid = db.find_host_by_id_or_uuid(&hosts[0].uuid).unwrap().unwrap();
         assert_eq!(by_uuid.id, updated_id);
+        assert_eq!(by_uuid.redfish_pin,Some("aa".repeat(32)));
         assert!(by_uuid.wake.enabled);
         assert_eq!(by_uuid.wake.wait_secs,45);
         assert!(by_uuid.oob_enabled);

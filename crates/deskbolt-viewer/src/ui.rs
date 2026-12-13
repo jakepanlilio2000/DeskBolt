@@ -616,6 +616,11 @@ impl eframe::App for DeskBoltViewerApp {
                     }
                     if ui.button("Out-of-Band Control...").clicked() {
                         let sel = self.selected_host();
+                        if let Some(host) = sel.as_ref().filter(|host|host.redfish_pin.is_some()).cloned(){
+                            self.request_health(&ctx,host);
+                            ui.close();
+                            return;
+                        }
                         self.oob_dialog = Some(OobDialogState {
                             host_id: sel.as_ref().map(|h| h.id),
                             label: sel.as_ref().map(|h| h.name.clone()).unwrap_or_else(|| "Manual Target".into()),
@@ -1086,6 +1091,22 @@ impl DeskBoltViewerApp {
         }
     }
 
+    fn request_health(&mut self, ctx:&Context, host:HostRow) {
+        if !host.oob_enabled {
+            self.status_line="Enable hardware access in Properties first.".into();
+            return;
+        }
+        let (tx,rx)=std::sync::mpsc::channel();
+        self.admin.oob_rx=Some(rx);
+        self.status_line="Reading hardware health...".into();
+        let repaint=ctx.clone();
+        self.runtime.spawn(async move{
+            let result=crate::health::read(&host).await;
+            let _=tx.send((Some(host.id),result));
+            repaint.request_repaint();
+        });
+    }
+
     fn render_host_context_menu(&mut self, ui: &mut egui::Ui, ctx: &Context, host: &HostRow) {
         if host.protocol_type == HostProtocol::DeskBolt {
             for (lbl, act) in [
@@ -1129,6 +1150,13 @@ impl DeskBoltViewerApp {
             ui.close();
         }
         ui.menu_button("Out-of-Band Hardware Control", |ui| {
+            if host.redfish_pin.is_some(){
+                if ui.add_enabled(host.oob_enabled,egui::Button::new("Hardware Health")).clicked(){
+                    self.request_health(ctx,host.clone());
+                    ui.close();
+                }
+                return;
+            }
             for act in [
                 OobAction::ColdRestart,
                 OobAction::TurnOn,
