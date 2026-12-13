@@ -71,7 +71,7 @@ pub struct DeskBoltViewerApp {
     pub(crate) sessions: Vec<ViewerSession>,
     pub(crate) active_tab_id: Option<u64>,
     pub(crate) session_scales: std::collections::HashMap<u64, ScaleMode>,
-    textures: std::collections::HashMap<u64, (u64, TextureOptions, TextureHandle)>,
+    pub(crate) textures: std::collections::HashMap<u64, (u64, TextureOptions, TextureHandle)>,
     canvas_uploads: std::collections::HashMap<u64, CanvasUploads>,
     password_inputs: std::collections::HashMap<u64, String>,
     local_mkdir_input: String,
@@ -89,6 +89,7 @@ pub struct DeskBoltViewerApp {
 
     pub admin: AdminUiState,
     pub(crate) palette: crate::palette::Palette,
+    pub(crate) panes:crate::panes::Panes,
     wall: crate::fleet::Wall,
 }
 
@@ -262,6 +263,7 @@ impl DeskBoltViewerApp {
             android_kbd_open: false,
             admin,
             palette: Default::default(),
+            panes:Default::default(),
             wall: Default::default(),
         };
         app.reload_phonebook();
@@ -1417,6 +1419,7 @@ impl DeskBoltViewerApp {
                         })
                         .collect();
 
+                    self.panes.choose(ui,&tabs,self.active_tab_id);
                     for (id, title, mode, connected) in tabs {
                         let active = self.active_tab_id == Some(id);
                         let label = format!(
@@ -1463,6 +1466,7 @@ impl DeskBoltViewerApp {
                 return;
             };
 
+            let blocked = self.show_split(ui,idx,blocked);
             // Compact Session Toolbar
             let mut hook_allowed = false;
             let mut hook_tx = None;
@@ -1973,6 +1977,7 @@ impl DeskBoltViewerApp {
                                     }
 
                                     if let Some(pos) = ui.input(|i| i.pointer.hover_pos())
+                                        && ui.clip_rect().contains(pos)
                                         && let Some((nx, ny)) = pointer_to_normalized(pos, display_rect)
                                     {
                                         if ui.input(|i| i.pointer.delta() != Vec2::ZERO) {

@@ -1551,96 +1551,9 @@ impl DeskBoltViewerApp {
             let connected = matches!(self.sessions[idx].phase, ConnectionPhase::Connected);
 
             // 1. Remote PTY & Serial Window
-            if self.sessions[idx].terminal_open {
+            if self.sessions[idx].terminal_open && !self.panes.terminal(sid, self.active_tab_id) {
                 let mut open = true;
-                let render_term = |ui: &mut egui::Ui, app: &mut Self| {
-                    let s = &mut app.sessions[idx];
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("Start / Restart Shell").clicked() && connected {
-                            s.send_cmd(SessionCommand::Terminal(TerminalMsg::OpenPty {
-                                cols: s.terminal_emu.cols,
-                                rows: s.terminal_emu.rows,
-                                shell_hint: None,
-                            }));
-                        }
-                        if ui.button("Serial Port...").clicked() {
-                            app.admin.term_show_serial = !app.admin.term_show_serial;
-                            if connected {
-                                s.send_cmd(SessionCommand::Terminal(TerminalMsg::ListSerialPortsReq));
-                            }
-                        }
-                        ui.label(&s.terminal_status);
-                    });
-
-                    if app.admin.term_show_serial {
-                        ui.horizontal(|ui| {
-                            egui::ComboBox::from_id_salt(("rem_ser", sid))
-                                .selected_text(if app.admin.term_serial_port.is_empty() {
-                                    "Select port..."
-                                } else {
-                                    &app.admin.term_serial_port
-                                })
-                                .show_ui(ui, |ui| {
-                                    for p in &s.remote_serial_ports {
-                                        ui.selectable_value(&mut app.admin.term_serial_port, p.clone(), p);
-                                    }
-                                });
-                            ui.add(egui::TextEdit::singleline(&mut app.admin.term_serial_port).desired_width(90.0));
-                            ui.label("Baud:");
-                            ui.add(egui::TextEdit::singleline(&mut app.admin.term_serial_baud).desired_width(70.0));
-                            if ui.button("Connect Serial").clicked() && connected {
-                                let baud = app.admin.term_serial_baud.trim().parse::<u32>().unwrap_or(115200);
-                                s.send_cmd(SessionCommand::Terminal(TerminalMsg::SerialOpen {
-                                    port: app.admin.term_serial_port.clone(),
-                                    baud_rate: baud,
-                                    data_bits: 8,
-                                    parity: SerialParity::None,
-                                    stop_bits: 1,
-                                }));
-                            }
-                        });
-                    }
-                    ui.separator();
-
-                    let status = s.terminal_status.clone();
-                    let mut emu = std::mem::replace(&mut s.terminal_emu, TerminalEmulator::new(1, 1));
-                    let mut bytes_out = Vec::new();
-                    let mut resize_to = None;
-                    let saved = render_terminal_surface(
-                        ui,
-                        sid,
-                        &status,
-                        &mut emu,
-                        &mut app.admin.snippets_open,
-                        &app.admin.snippets,
-                        &mut app.admin.snippet_name,
-                        &mut app.admin.snippet_cmd,
-                        &mut app.admin.snippet_cat,
-                        &app.db,
-                        &mut bytes_out,
-                        &mut resize_to,
-                    );
-                    app.sessions[idx].terminal_emu = emu;
-                    if saved {
-                        app.reload_snippets();
-                    }
-                    if !bytes_out.is_empty() && connected {
-                        let msg = if app.admin.term_show_serial {
-                            TerminalMsg::SerialData(bytes_out)
-                        } else {
-                            TerminalMsg::PtyData(bytes_out)
-                        };
-                        app.sessions[idx].send_cmd(SessionCommand::Terminal(msg));
-                    }
-                    if let Some((c, r)) = resize_to
-                        && connected
-                    {
-                        app.sessions[idx].send_cmd(SessionCommand::Terminal(TerminalMsg::PtyResize {
-                            cols: c,
-                            rows: r,
-                        }));
-                    }
-                };
+                let render_term = |ui: &mut egui::Ui, app: &mut Self| app.session_terminal(ui,idx);
 
                 #[cfg(not(target_os = "android"))]
                 {
@@ -1928,7 +1841,7 @@ impl DeskBoltViewerApp {
             }
 
             // 5. DeskBolt Live Log Tail Window
-            if let Some(mut tail) = self.sessions[idx].log_tail.take() {
+            if !self.panes.log(sid,self.active_tab_id) && let Some(mut tail) = self.sessions[idx].log_tail.take() {
                 let mut open = true;
                 Window::new(format!("Live Log Tail - {}##db_tl_{sid}", tail.remote_path))
                     .open(&mut open)
@@ -2359,7 +2272,7 @@ fn render_terminal_surface(
         );
     }
 
-    if resp.has_focus() || ui.ui_contains_pointer() {
+    if resp.has_focus() && ui.input(|i|i.focused) {
         let events = ui.input(|i| i.events.clone());
         for ev in events {
             match ev {
@@ -2568,4 +2481,99 @@ pub(crate) fn close_headless_if_unused(s: &ViewerSession) -> bool {
         && !s.voice_open
         && !s.popup_open
         && !s.power_open
+}
+
+impl DeskBoltViewerApp {
+    pub(crate) fn session_terminal(&mut self,ui:&mut egui::Ui,idx:usize){
+        let app=self;
+        let sid=app.sessions[idx].id;
+        let connected=matches!(app.sessions[idx].phase,ConnectionPhase::Connected);
+
+        let s = &mut app.sessions[idx];
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Start / Restart Shell").clicked() && connected {
+                s.send_cmd(SessionCommand::Terminal(TerminalMsg::OpenPty {
+                    cols: s.terminal_emu.cols,
+                    rows: s.terminal_emu.rows,
+                    shell_hint: None,
+                }));
+            }
+            if ui.button("Serial Port...").clicked() {
+                app.admin.term_show_serial = !app.admin.term_show_serial;
+                if connected {
+                    s.send_cmd(SessionCommand::Terminal(TerminalMsg::ListSerialPortsReq));
+                }
+            }
+            ui.label(&s.terminal_status);
+        });
+
+        if app.admin.term_show_serial {
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt(("rem_ser", sid))
+                    .selected_text(if app.admin.term_serial_port.is_empty() {
+                        "Select port..."
+                    } else {
+                        &app.admin.term_serial_port
+                    })
+                    .show_ui(ui, |ui| {
+                        for p in &s.remote_serial_ports {
+                            ui.selectable_value(&mut app.admin.term_serial_port, p.clone(), p);
+                        }
+                    });
+                ui.add(egui::TextEdit::singleline(&mut app.admin.term_serial_port).desired_width(90.0));
+                ui.label("Baud:");
+                ui.add(egui::TextEdit::singleline(&mut app.admin.term_serial_baud).desired_width(70.0));
+                if ui.button("Connect Serial").clicked() && connected {
+                    let baud = app.admin.term_serial_baud.trim().parse::<u32>().unwrap_or(115200);
+                    s.send_cmd(SessionCommand::Terminal(TerminalMsg::SerialOpen {
+                        port: app.admin.term_serial_port.clone(),
+                        baud_rate: baud,
+                        data_bits: 8,
+                        parity: SerialParity::None,
+                        stop_bits: 1,
+                    }));
+                }
+            });
+        }
+        ui.separator();
+
+        let status = s.terminal_status.clone();
+        let mut emu = std::mem::replace(&mut s.terminal_emu, TerminalEmulator::new(1, 1));
+        let mut bytes_out = Vec::new();
+        let mut resize_to = None;
+        let saved = render_terminal_surface(
+            ui,
+            sid,
+            &status,
+            &mut emu,
+            &mut app.admin.snippets_open,
+            &app.admin.snippets,
+            &mut app.admin.snippet_name,
+            &mut app.admin.snippet_cmd,
+            &mut app.admin.snippet_cat,
+            &app.db,
+            &mut bytes_out,
+            &mut resize_to,
+        );
+        app.sessions[idx].terminal_emu = emu;
+        if saved {
+            app.reload_snippets();
+        }
+        if !bytes_out.is_empty() && connected {
+            let msg = if app.admin.term_show_serial {
+                TerminalMsg::SerialData(bytes_out)
+            } else {
+                TerminalMsg::PtyData(bytes_out)
+            };
+            app.sessions[idx].send_cmd(SessionCommand::Terminal(msg));
+        }
+        if let Some((c, r)) = resize_to
+            && connected
+        {
+            app.sessions[idx].send_cmd(SessionCommand::Terminal(TerminalMsg::PtyResize {
+                cols: c,
+                rows: r,
+            }));
+        }
+    }
 }
