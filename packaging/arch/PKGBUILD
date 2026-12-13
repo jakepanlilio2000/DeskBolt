@@ -20,5 +20,8 @@ package() {
   install -Dm755 "target/release/deskbolt-viewer" "${pkgdir}/usr/bin/deskbolt-viewer"
   install -Dm644 "packaging/linux/deskbolt-server.service" "${pkgdir}/usr/lib/systemd/system/deskbolt-server.service"
   install -Dm644 "packaging/linux/deskbolt-viewer.desktop" "${pkgdir}/usr/share/applications/deskbolt-viewer.desktop"
+  install -Dm644 "assets/icons/deskbolt-256.png" "${pkgdir}/usr/share/icons/hicolor/256x256/apps/deskbolt-server.png"
+  install -Dm644 "packaging/linux/deskbolt-server.desktop" "${pkgdir}/usr/share/applications/deskbolt-server.desktop"
+  install -Dm644 "assets/icons/deskbolt-256.png" "${pkgdir}/usr/share/icons/hicolor/256x256/apps/deskbolt-viewer.png"
   install -Dm644 "LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
 }

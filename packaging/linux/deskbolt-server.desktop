@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=DeskBolt Host
+Comment=Configure local connections and permissions
+Exec=/usr/bin/deskbolt-server --settings
+Icon=deskbolt-server
+Terminal=false
+Categories=Network;RemoteAccess;

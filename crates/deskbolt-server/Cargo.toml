@@ -91,6 +91,8 @@ depends = "$auto, libc6, libx11-6, libxcb1, libxrandr2, libdbus-1-3"
 assets = [
     ["target/release/deskbolt-server", "usr/bin/", "755"],
     ["../../packaging/linux/deskbolt-server.service", "lib/systemd/system/deskbolt-server.service", "644"],
+    ["../../assets/icons/deskbolt-256.png", "usr/share/icons/hicolor/256x256/apps/deskbolt-server.png", "644"],
+    ["../../packaging/linux/deskbolt-server.desktop", "usr/share/applications/deskbolt-server.desktop", "644"],
     ["../../LICENSE", "usr/share/doc/deskbolt-server/copyright", "644"],
 ]
 
@@ -98,6 +100,8 @@ assets = [
 assets = [
     { source = "target/release/deskbolt-server", dest = "/usr/bin/deskbolt-server", mode = "0755" },
     { source = "../../packaging/linux/deskbolt-server.service", dest = "/usr/lib/systemd/system/deskbolt-server.service", mode = "0644" },
+    { source = "../../assets/icons/deskbolt-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/deskbolt-server.png", mode = "0644" },
+    { source = "../../packaging/linux/deskbolt-server.desktop", dest = "/usr/share/applications/deskbolt-server.desktop", mode = "0644" },
     { source = "../../LICENSE", dest = "/usr/share/licenses/deskbolt-server/LICENSE", mode = "0644" },
 ]
 

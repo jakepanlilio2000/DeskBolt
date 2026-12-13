@@ -74,6 +74,7 @@ depends = "$auto, libc6, libx11-6, libxcb1, libxkbcommon0, libxkbcommon-x11-0, l
 assets = [
     ["target/release/deskbolt-viewer", "usr/bin/", "755"],
     ["../../packaging/linux/deskbolt-viewer.desktop", "usr/share/applications/deskbolt-viewer.desktop", "644"],
+    ["../../assets/icons/deskbolt-256.png", "usr/share/icons/hicolor/256x256/apps/deskbolt-viewer.png", "644"],
     ["../../LICENSE", "usr/share/doc/deskbolt-viewer/copyright", "644"],
 ]
 
@@ -81,6 +82,7 @@ assets = [
 assets = [
     { source = "target/release/deskbolt-viewer", dest = "/usr/bin/deskbolt-viewer", mode = "0755" },
     { source = "../../packaging/linux/deskbolt-viewer.desktop", dest = "/usr/share/applications/deskbolt-viewer.desktop", mode = "0644" },
+    { source = "../../assets/icons/deskbolt-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/deskbolt-viewer.png", mode = "0644" },
     { source = "../../LICENSE", dest = "/usr/share/licenses/deskbolt-viewer/LICENSE", mode = "0644" },
 ]
 

@@ -311,12 +311,16 @@ jobs:
           mkdir -p "${STAGE}"
           cp target/release/deskbolt-server target/release/deskbolt-viewer \
              packaging/linux/deskbolt-server.service packaging/linux/deskbolt-viewer.desktop \
-             LICENSE README.md "${STAGE}/"
+             assets/icons/deskbolt-256.png packaging/linux/deskbolt-server.desktop LICENSE README.md "${STAGE}/"
           tar -C dist -czf "dist/linux-out/DeskBolt-${TAG}-linux-x86_64.tar.gz" "DeskBolt-${TAG}-linux-x86_64"
 
           # Arch Linux .pkg.tar.zst archive
           ARCH_VER="${VER//-/_}"
           ARCH_ROOT="dist/arch-pkg"
+          install -Dm644 packaging/linux/deskbolt-server.desktop "${ARCH_ROOT}/usr/share/applications/deskbolt-server.desktop"
+          for app in viewer server; do
+            install -Dm644 assets/icons/deskbolt-256.png "${ARCH_ROOT}/usr/share/icons/hicolor/256x256/apps/deskbolt-$app.png"
+          done
           install -Dm755 target/release/deskbolt-server "${ARCH_ROOT}/usr/bin/deskbolt-server"
           install -Dm755 target/release/deskbolt-viewer "${ARCH_ROOT}/usr/bin/deskbolt-viewer"
           install -Dm644 packaging/linux/deskbolt-server.service "${ARCH_ROOT}/usr/lib/systemd/system/deskbolt-server.service"
@@ -357,7 +361,7 @@ jobs:
           for size in 256 512; do
             install -Dm644 "dist/icons/deskbolt-${size}.png" "${APPDIR}/usr/share/icons/hicolor/${size}x${size}/apps/deskbolt.png"
           done
-          sed -i 's/^Exec=.*/Exec=deskbolt-viewer\nIcon=deskbolt/' "${APPDIR}/deskbolt-viewer.desktop"
+          sed -i 's/^Exec=.*/Exec=deskbolt-viewer/;s/^Icon=.*/Icon=deskbolt/' "${APPDIR}/deskbolt-viewer.desktop"
           curl -fsSL -o appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
           chmod +x appimagetool
           ARCH=x86_64 ./appimagetool --appimage-extract-and-run "${APPDIR}" "dist/linux-out/DeskBolt-${TAG}-linux-x86_64.AppImage"
@@ -387,6 +391,7 @@ jobs:
             -output "dist/macos/bin/deskbolt-server"
           chmod +x "${APP}/Contents/MacOS/deskbolt-viewer" "dist/macos/bin/deskbolt-server"
 
+          cp assets/icons/deskbolt.icns "${APP}/Contents/Resources/"
           cat > "${APP}/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -397,11 +402,17 @@ jobs:
             <key>CFBundleVersion</key><string>${VER}</string>
             <key>CFBundleShortVersionString</key><string>${VER}</string>
             <key>CFBundleExecutable</key><string>deskbolt-viewer</string>
+            <key>CFBundleIconFile</key><string>deskbolt.icns</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>NSHighResolutionCapable</key><true/>
           </dict>
           </plist>
           EOF
+          HOST_APP="dist/macos/DeskBolt Host.app"
+          mkdir -p "$HOST_APP/Contents/MacOS" "$HOST_APP/Contents/Resources"
+          cp assets/icons/deskbolt.icns "$HOST_APP/Contents/Resources/"
+          cp dist/macos/bin/deskbolt-server "$HOST_APP/Contents/MacOS/"
+          sed -e 's/DeskBolt Viewer/DeskBolt Host/g' -e 's/deskbolt[.]viewer</deskbolt.host</g' -e 's/deskbolt-viewer/deskbolt-server/g' "$APP/Contents/Info.plist" > "$HOST_APP/Contents/Info.plist"
           cp LICENSE README.md dist/macos/
           hdiutil create -volname "DeskBolt ${TAG}" -srcfolder dist/macos -ov -format UDZO "DeskBolt-${TAG}-macos-universal.dmg"
 

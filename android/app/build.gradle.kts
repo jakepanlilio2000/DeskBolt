@@ -10,7 +10,16 @@ val releaseKeyPassword = providers.environmentVariable("ANDROID_KEY_PASSWORD").o
 val canSignRelease = listOf(releaseKeystore, releaseStorePassword, releaseKeyAlias, releaseKeyPassword).all { it != null }
 val unsignedPullRequest = providers.environmentVariable("GITHUB_EVENT_NAME").orNull == "pull_request"
 
+val launcherResources = layout.buildDirectory.dir("generated/deskbolt/res")
+val prepareLauncherIcon by tasks.registering(Copy::class) {
+    from(rootProject.file("../assets/icons/deskbolt-512.png"))
+    into(launcherResources.map { it.dir("drawable-nodpi") })
+    rename { "deskbolt.png" }
+}
+tasks.named("preBuild").configure { dependsOn(prepareLauncherIcon) }
+
 android {
+    sourceSets.getByName("main").res.srcDir(launcherResources)
     namespace = "com.stacksync.deskbolt"
     compileSdk = 35
 

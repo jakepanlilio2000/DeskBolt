@@ -7,6 +7,8 @@
 
     <application
         android:label="DeskBolt"
+        android:icon="@drawable/deskbolt"
+        android:roundIcon="@drawable/deskbolt"
         android:allowBackup="false"
         android:theme="@style/Theme.AppCompat.DayNight.NoActionBar">
 
