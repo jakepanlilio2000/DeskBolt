@@ -366,6 +366,7 @@ pub struct ViewerSession {
     pub file_transfer: FileTransferState,
     pub quick_edit: Option<QuickEditBuffer>,
     pub log_tail: Option<LogTailBuffer>,
+    pub(crate) mobile: crate::mobile_input::Controls,
     pub terminal_open: bool,
     pub terminal_emu: crate::terminal::TerminalEmulator,
     pub terminal_active: bool,
@@ -501,6 +502,7 @@ impl ViewerSession {
             file_transfer: ft,
             quick_edit: None,
             log_tail: None,
+            mobile: Default::default(),
             terminal_open: false,
             terminal_emu: crate::terminal::TerminalEmulator::new(
                 crate::terminal::DEFAULT_TERM_COLS,

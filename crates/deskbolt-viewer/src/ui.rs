@@ -1812,7 +1812,7 @@ impl DeskBoltViewerApp {
                             h264_bitrate_kbps: 4000,
                         }));
                     }
-                    if is_full {
+                    if is_full && cfg!(target_os="windows") {
                         ui.checkbox(&mut s.capture_system_keys, "Capture System Keys");
                     }
                     #[cfg(target_os = "android")]
@@ -1823,6 +1823,9 @@ impl DeskBoltViewerApp {
                 });
             });
 
+            if cfg!(target_os="android") && !blocked {
+                crate::mobile_input::bar(ui.ctx(), &mut self.sessions[idx]);
+            }
             // Bottom Session Status Strip
             egui::Panel::bottom("session_status_strip").show(ui, |ui| {
                 let s = &self.sessions[idx];
@@ -1978,7 +1981,7 @@ impl DeskBoltViewerApp {
                                     return;
                                 }
                                 if self.settings.remote_cursor_sync {
-                                    let local = if s.mode == SessionMode::FullControl && response.hovered() {
+                                    let local = if !s.mobile.trackpad && s.mode == SessionMode::FullControl && response.hovered() {
                                         ui.input(|input| input.pointer.hover_pos().filter(|_| input.focused))
                                     } else {
                                         None
@@ -2020,12 +2023,13 @@ impl DeskBoltViewerApp {
                                         SystemKeysMode::Fullscreen => focused && is_fs,
                                         SystemKeysMode::Never => false,
                                     };
-                                    hook_allowed = (s.capture_system_keys && focused) || policy_allows;
+                                    hook_allowed = cfg!(target_os="windows") && ((s.capture_system_keys && focused) || policy_allows);
                                     if hook_allowed {
                                         hook_tx = Some(forward_input_sender(s, &self.runtime));
                                     }
 
-                                    if let Some(pos) = ui.input(|i| i.pointer.hover_pos())
+                                    let consumed = cfg!(target_os="android") && crate::mobile_input::touch(s,ui,display_rect);
+                                    if !consumed && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
                                         && ui.clip_rect().contains(pos)
                                         && let Some((nx, ny)) = pointer_to_normalized(pos, display_rect)
                                     {
@@ -2105,6 +2109,7 @@ impl DeskBoltViewerApp {
                                         && travel < 12.0
                                         && let Some((nx, ny)) = pointer_to_normalized(tap_pos, display_rect)
                                     {
+                                        let (nx,ny)=if s.mobile.trackpad{s.mobile.position}else{(nx,ny)};
                                         for down in [true, false] {
                                             s.send_cmd(SessionCommand::Input(InputMsg::Pointer(
                                                 PointerEvent::Button {
@@ -2118,7 +2123,7 @@ impl DeskBoltViewerApp {
                                     }
 
                                     // Standard in-window key forwarding when low-level hook isn't active
-                                    if !hook_allowed && (response.hovered() || ui.input(|i| i.viewport().focused.unwrap_or(false))) {
+                                    if !hook_allowed && !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.focused) {
                                         let events = ui.input(|i| i.events.clone());
                                         for ev in events {
                                             if let egui::Event::Key { key, pressed, repeat: false, .. } = ev
@@ -2128,7 +2133,11 @@ impl DeskBoltViewerApp {
                                                 }))
                                                 && let Some(ke) = egui_key_to_key_event(key, pressed)
                                             {
-                                                s.send_cmd(SessionCommand::Input(InputMsg::Key(ke)));
+                                                if cfg!(target_os="android"){
+                                                    crate::mobile_input::forward_key(s,ke,ui.input(|i|i.modifiers));
+                                                }else{
+                                                    s.send_cmd(SessionCommand::Input(InputMsg::Key(ke)));
+                                                }
                                             }
                                         }
                                     }
@@ -3033,6 +3042,7 @@ pub fn classify_multitouch_step(
         None
     };
 
+    if fit_toggle.is_some() { entry.2 = f32::INFINITY; }
     let (dx, dy) = if num_touches == 2 && translation_delta.length() > 0.5 && fit_toggle.is_none() {
         (
             (translation_delta.x * 2.0) as i16,
@@ -3088,6 +3098,7 @@ mod tests {
         let mut st = None;
         let out = classify_multitouch_step(2, 1.15, Vec2::ZERO, Pos2::new(50.0, 50.0), 1.0, &mut st);
         assert_eq!(out, Some((Some(false), 0, 0)));
+        assert!(st.unwrap().2.is_infinite());
         let drag = classify_multitouch_step(2, 1.0, Vec2::new(0.0, 12.0), Pos2::new(50.0, 50.0), 1.1, &mut st);
         assert_eq!(drag, Some((None, 0, 24)));
         assert!(st.unwrap().2 >= 12.0);

@@ -3,6 +3,7 @@ mod annotations;
 pub mod comms_ui;
 mod cursor;
 mod fleet;
+mod mobile_input;
 mod panes;
 mod palette;
 mod editor;
