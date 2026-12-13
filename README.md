@@ -120,7 +120,11 @@ For a separate hardware controller, choose **Redfish REST** in the hardware sett
 
 Download the x64 setup executable and select the components you need. When installing the host, set a password during setup. The installer registers and starts the host service.
 
-The ZIP contains standalone binaries. To run the host from the archive, open PowerShell in the extracted directory.
+For a portable session, extract the Windows ZIP and open `deskbolt-server.exe`. Choose **Settings** to set a password and review the listening address and permissions. Choose **Start Sharing** to accept connections. The dashboard shows the listening address, viewer count and certificate fingerprint.
+
+Choose **Minimize to Tray** to keep the host available. Double-click the tray icon to return, or right-click for **Settings**, **Disconnect All**, **Stop Sharing** and **Exit Host**. Closing the dashboard stops the portable host. If the tray is disabled or unavailable, minimize to the taskbar instead.
+
+To run the host from a terminal, open PowerShell in the extracted directory.
 
 ```powershell
 .\deskbolt-server.exe --set-password
