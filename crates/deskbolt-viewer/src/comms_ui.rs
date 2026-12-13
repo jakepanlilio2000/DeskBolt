@@ -687,6 +687,18 @@ impl DeskBoltViewerApp {
                 ui.separator();
                 ui.horizontal(|ui| {
                     if ui.button("Save").clicked() {
+                        if modal.protocol_type == HostProtocol::DeskBolt {
+                            match crate::endpoint::split(&modal.host, &modal.port) {
+                                Ok((host, port)) => {
+                                    modal.host = host;
+                                    modal.port = port.to_string();
+                                }
+                                Err(error) => {
+                                    modal.error = Some(error.into());
+                                    return;
+                                }
+                            }
+                        }
                         match modal.port.trim().parse::<u16>() {
                             Ok(port) if port > 0 => {
                                 let cfps = if modal.custom_fps_override {

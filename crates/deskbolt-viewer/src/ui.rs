@@ -813,7 +813,7 @@ impl eframe::App for DeskBoltViewerApp {
                         ui.label(if self.support { "Relay or viewer://local-IP" } else { "Quick Connect:" });
                         let host_resp = ui.add(
                             egui::TextEdit::singleline(&mut self.quick_host)
-                                .hint_text("Host, IP or quic://host")
+                                .hint_text("Host, IP or host:port")
                                 .desired_width(180.0),
                         );
                         ui.label("Port:");
@@ -827,8 +827,25 @@ impl eframe::App for DeskBoltViewerApp {
                             });
                         let enter_connect = host_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                         if (ui.button("Connect").clicked() || enter_connect) && !self.quick_host.trim().is_empty() {
-                            let port = self.quick_port.trim().parse::<u16>().unwrap_or(4899).max(1);
-                            let h = self.quick_host.trim().to_string();
+                            let (h, port) = if self.support {
+                                let Some(port) = self.quick_port.trim().parse::<u16>().ok().filter(|p| *p != 0) else {
+                                    self.status_line = "Enter a valid port number (1–65535).".into();
+                                    return;
+                                };
+                                (self.quick_host.trim().to_owned(), port)
+                            } else {
+                                match crate::endpoint::split(&self.quick_host, &self.quick_port) {
+                                    Ok((host, port)) => {
+                                        self.quick_host = host.clone();
+                                        self.quick_port = port.to_string();
+                                        (host, port)
+                                    }
+                                    Err(error) => {
+                                        self.status_line = error.into();
+                                        return;
+                                    }
+                                }
+                            };
                             if self.support {
                                 if !self.support_pin.is_ascii() || deskbolt_proto::parse_fingerprint(&self.support_pin).is_err() {
                                     self.status_line = "Enter the fingerprint displayed by the host.".into();
